@@ -330,6 +330,28 @@ describe('slack WebClient factory', () => {
 			},
 		]);
 	});
+
+	test('includes Slack platform error details when a reply is rejected', async () => {
+		stubSlackApi(async () => ({
+			ok: false,
+			error: 'invalid_blocks',
+			response_metadata: {
+				messages: ['[ERROR] unsupported type: data_table [json-pointer:/blocks/0/type]'],
+			},
+		}));
+
+		const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
+
+		await expect(
+			tool.run({
+				data: { text: 'hello Slack' },
+				toolCallId: 'post-rejected',
+				log: { info() {}, warn() {}, error() {} },
+			}),
+		).rejects.toThrow(
+			/invalid_blocks[\s\S]*\[ERROR\] unsupported type: data_table \[json-pointer:\/blocks\/0\/type\]/,
+		);
+	});
 });
 
 describe('reply images', () => {
