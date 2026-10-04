@@ -4,6 +4,7 @@ import * as v from 'valibot';
 import { jsonObjectSchema } from '../json.ts';
 import type { StoredArtifact } from '../visuals/artifact-store.ts';
 import { replyBlocksSchema } from './slack-blocks.ts';
+import { ensureParagraphBreaks } from './slack-text.ts';
 import { type ThreadImage, uploadThreadImages } from './slack-upload.ts';
 
 export function slackFetch(url: string | URL, init?: RequestInit): Promise<Response> {
@@ -91,6 +92,7 @@ export function replyInThread(
 			`Add \`images\` (at most ${MAX_REPLY_IMAGES}) to attach visuals you rendered with render_visual or captured with browse_page: each is { artifactId, altText }. They are uploaded under the message; \`text\` must still carry the takeaway, and altText (at most ${MAX_ALT_TEXT_LENGTH} characters) describes the image for screen readers.`,
 			'Compute chart and table values from the repo or tools; never estimate them.',
 			'Include full exact operational identifiers; never abbreviate trace IDs, request IDs, commit hashes, or similar values with ... or ….',
+			'A text-only reply with no line breaks is automatically split into paragraphs at sentence boundaries before posting.',
 		].join(' '),
 		input: v.object({
 			text: v.pipe(v.string(), v.minLength(1)),
@@ -103,11 +105,16 @@ export function replyInThread(
 
 			if (data.images) images = await threadImages(data.images, findArtifact);
 
+			// Slack mrkdwn only breaks lines where the payload has newlines;
+			// enforce paragraph breaks so the layout never depends on the
+			// model's formatting.
+			const text = ensureParagraphBreaks(data.text);
+
 			if (!slackBotToken) {
 				return {
 					output: {
 						posted: false,
-						text: data.text,
+						text,
 						blocks: data.blocks ? v.parse(v.array(jsonObjectSchema), data.blocks) : null,
 						channel: null,
 						ts: null,
@@ -121,7 +128,7 @@ export function replyInThread(
 			const result = await client.chat.postMessage({
 				channel: ref.channelId,
 				thread_ts: ref.threadTs,
-				...(data.blocks ? { text: data.text, blocks: data.blocks } : { markdown_text: data.text }),
+				...(data.blocks ? { text, blocks: data.blocks } : { markdown_text: text }),
 				unfurl_links: false,
 				unfurl_media: false,
 			});
@@ -133,7 +140,7 @@ export function replyInThread(
 			return {
 				output: {
 					posted: true,
-					text: data.text,
+					text,
 					blocks: null,
 					channel: result.channel ?? null,
 					ts: result.ts ?? null,
