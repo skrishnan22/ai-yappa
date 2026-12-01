@@ -17,14 +17,16 @@ import {
 	type FlueObservation,
 } from '@flue/runtime';
 import * as v from 'valibot';
-import { jsonValueSchema } from '../json.ts';
+import { automationStore } from '../automations/automation-store.ts';
+import { recordRunSettled } from '../automations/outcome.ts';
+import { errorMessage, jsonValueSchema } from '../json.ts';
 import {
 	bindRunCard,
 	publishCardEvent,
 	type CardEvent,
 	type RunCardState,
 } from '../channels/run-card.ts';
-import { replyInThread } from '../channels/slack-reply.ts';
+import { getSlackClient, replyInThread } from '../channels/slack-reply.ts';
 import { gitAuthorFromEnv, loadAgentEnv } from '../env.ts';
 import { INTEGRATION_CATALOG, resolveIntegrationCatalog } from '../integrations/mcp-catalog.ts';
 import { planningStore } from '../planning/planning-store.ts';
@@ -53,8 +55,42 @@ import { webSearchTools } from './web-search-tools.ts';
 observe((event, context) => {
 	const cardEvent = cardEventFromObservation(event);
 
-	return cardEvent ? publishCardEvent({ ...cardEvent, instanceId: context.id }) : Promise.resolve();
+	const published = cardEvent
+		? publishCardEvent({ ...cardEvent, instanceId: context.id })
+		: Promise.resolve();
+
+	if (event.type !== 'submission_settled') return published;
+
+	return Promise.all([published, settleAutomationRun(event)]).then(() => undefined);
 });
+
+// Only an automation fire's own submission matches a run, so a later reply in
+// its thread is one indexed no-op UPDATE. No store under `flue run`.
+async function settleAutomationRun(
+	event: Extract<FlueObservation, { type: 'submission_settled' }>,
+): Promise<void> {
+	const store = automationStore();
+
+	if (!store) return;
+
+	const token = process.env.SLACK_BOT_TOKEN;
+
+	try {
+		await recordRunSettled({
+			store,
+			slack: token ? getSlackClient(token) : undefined,
+			submissionId: event.submissionId,
+			outcome: event.outcome,
+			error: event.error?.message,
+			at: new Date().toISOString(),
+		});
+	} catch (error) {
+		// Recording is bookkeeping; a failure must not fail the settle.
+		console.error(
+			`[automations] Recording settle ${event.submissionId} failed: ${errorMessage(error)}`,
+		);
+	}
+}
 
 instrument(createPlanningStartup());
 
