@@ -326,10 +326,26 @@ describe('container lease', () => {
 		]);
 	});
 
-	test('reactivates an inactive snapshot before creating a sandbox', async () => {
-		const events: string[] = [];
+	/** Advances fake time in steps: the sandbox name is hashed off the fake clock. */
+	async function settleWithFakeTimers<T>(promise: Promise<T>): Promise<T> {
+		const progress = { settled: false };
 
-		const client: DaytonaClientLike = {
+		promise.then(
+			() => (progress.settled = true),
+			() => (progress.settled = true),
+		);
+
+		while (!progress.settled) {
+			await vi.advanceTimersByTimeAsync(1_000);
+		}
+
+		return promise;
+	}
+
+	function clientWithSnapshotStates(states: SnapshotState[], events: string[]): DaytonaClientLike {
+		const remaining = [...states];
+
+		return {
 			async create() {
 				events.push('create sandbox');
 
@@ -341,22 +357,83 @@ describe('container lease', () => {
 			async *list() {},
 			snapshot: {
 				async get() {
-					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.INACTIVE };
+					const state = remaining.length > 1 ? remaining.shift() : remaining[0];
+					events.push(`get ${state}`);
+
+					return { sandboxClass: SandboxClass.CONTAINER, state };
 				},
 				async activate(name) {
 					events.push(`activate ${name}`);
 
-					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.ACTIVE };
+					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.BUILDING };
 				},
 				async create() {
 					throw new Error('snapshot already exists');
 				},
 			},
 		};
+	}
 
-		await createContainerSandbox(client, { conversationId: 'conv-1' });
+	test('reactivates an inactive snapshot and waits for it to build before creating a sandbox', async () => {
+		vi.useFakeTimers();
 
-		expect(events).toEqual([`activate ${CONTAINER_SNAPSHOT_NAME}`, 'create sandbox']);
+		const events: string[] = [];
+
+		const client = clientWithSnapshotStates(
+			[SnapshotState.INACTIVE, SnapshotState.BUILDING, SnapshotState.ACTIVE],
+			events,
+		);
+
+		await settleWithFakeTimers(createContainerSandbox(client, { conversationId: 'conv-1' }));
+
+		expect(events).toEqual([
+			'get inactive',
+			`activate ${CONTAINER_SNAPSHOT_NAME}`,
+			'get building',
+			'get active',
+			'create sandbox',
+		]);
+	});
+
+	test('waits for a snapshot another conversation is already building', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		const client = clientWithSnapshotStates([SnapshotState.PENDING, SnapshotState.ACTIVE], events);
+
+		await settleWithFakeTimers(createContainerSandbox(client, { conversationId: 'conv-1' }));
+
+		expect(events).toEqual(['get pending', 'get active', 'create sandbox']);
+	});
+
+	test('fails without creating a sandbox when the snapshot build fails', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+
+		const client = clientWithSnapshotStates(
+			[SnapshotState.INACTIVE, SnapshotState.BUILD_FAILED],
+			events,
+		);
+
+		await expect(
+			settleWithFakeTimers(createContainerSandbox(client, { conversationId: 'conv-1' })),
+		).rejects.toThrow(/build_failed/);
+
+		expect(events).not.toContain('create sandbox');
+	});
+
+	test('gives up when the snapshot never becomes active', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		const client = clientWithSnapshotStates([SnapshotState.BUILDING], events);
+
+		await expect(
+			settleWithFakeTimers(createContainerSandbox(client, { conversationId: 'conv-1' })),
+		).rejects.toThrow(/still building/);
+
+		expect(events).not.toContain('create sandbox');
 	});
 
 	test('reuses the single sandbox already labeled for the conversation', async () => {
