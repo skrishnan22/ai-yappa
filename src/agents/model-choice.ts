@@ -3,11 +3,7 @@ import levenshtein from 'damerau-levenshtein';
 import * as v from 'valibot';
 import { modelAliases } from '../config.ts';
 import { openAICodexModelSpecifier } from './openai-codex-route.ts';
-import {
-	OPENCODE_GO_PREFERRED_ID,
-	openCodeGoModelSpecifier,
-	openCodeGoModels,
-} from './opencode-go-catalog.ts';
+import { openCodeGoModelSpecifier, openCodeGoModels } from './opencode-go-catalog.ts';
 
 const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
 
@@ -148,9 +144,6 @@ export function coworkerModel(
 
 export function modelSpecifier(model: Model): string {
 	if (model.provider === 'chatgpt') return `openai-codex/${model.modelId}`;
-
-	// The preferred DeepSeek id may have resolved to the bundled fallback.
-	if (model.modelId === OPENCODE_GO_PREFERRED_ID) return openCodeGoModelSpecifier;
 
 	return `opencode-go/${model.modelId}`;
 }
