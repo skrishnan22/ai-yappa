@@ -34,6 +34,8 @@
 		{ "tag": "v1", "new_sqlite_classes": ["FlueCoworkerAgent"] },
 		{ "tag": "v2", "new_sqlite_classes": ["CodexAuth"] },
 	],
+	// The automation heartbeat: every minute, fire the D1 rows that are due.
+	"triggers": { "crons": ["* * * * *"] },
 	// Browser Run renders visuals and browses pages (ADR 0025).
 	"browser": { "binding": "BROWSER" },
 	// Rendered PNGs. Set the 15-day lifecycle rule once per bucket:
