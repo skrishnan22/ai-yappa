@@ -36,6 +36,10 @@ export const CONTAINER_IMAGE_COMMANDS = [
 
 const SANDBOX_LIVENESS_POLL_MS = 5_000;
 
+const SNAPSHOT_READY_POLL_MS = 5_000;
+
+const SNAPSHOT_READY_TIMEOUT_MS = 10 * 60_000;
+
 const PROBE_SILENCE_MS = 10_000;
 
 const DEAD_STATES = new Set<SandboxState>([
@@ -326,6 +330,33 @@ export function assertContainer(sandbox: DaytonaSandboxLike): void {
 	}
 }
 
+const SNAPSHOT_FAILED_STATES: ReadonlySet<SnapshotState> = new Set([
+	SnapshotState.ERROR,
+	SnapshotState.BUILD_FAILED,
+]);
+
+async function waitForActiveSnapshot(client: DaytonaClientLike): Promise<void> {
+	const deadline = Date.now() + SNAPSHOT_READY_TIMEOUT_MS;
+
+	for (;;) {
+		await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_READY_POLL_MS));
+
+		const { state } = await client.snapshot.get(CONTAINER_SNAPSHOT_NAME);
+
+		if (!state || state === SnapshotState.ACTIVE) return;
+
+		if (SNAPSHOT_FAILED_STATES.has(state)) {
+			throw new Error(`[slack-agent] snapshot ${CONTAINER_SNAPSHOT_NAME} is ${state}`);
+		}
+
+		if (Date.now() >= deadline) {
+			throw new Error(
+				`[slack-agent] snapshot ${CONTAINER_SNAPSHOT_NAME} is still ${state} after ${SNAPSHOT_READY_TIMEOUT_MS / 60_000} minutes`,
+			);
+		}
+	}
+}
+
 async function ensureContainerSnapshot(client: DaytonaClientLike): Promise<void> {
 	try {
 		const snapshot = await client.snapshot.get(CONTAINER_SNAPSHOT_NAME);
@@ -337,9 +368,13 @@ async function ensureContainerSnapshot(client: DaytonaClientLike): Promise<void>
 		}
 
 		// Daytona deactivates snapshots left unused for two weeks, and an
-		// inactive snapshot refuses every new sandbox.
+		// inactive snapshot refuses every new sandbox. Activating rebuilds it,
+		// and a sandbox cannot start from it until the build finishes.
 		if (snapshot.state === SnapshotState.INACTIVE) {
 			await client.snapshot.activate(CONTAINER_SNAPSHOT_NAME);
+			await waitForActiveSnapshot(client);
+		} else if (snapshot.state && snapshot.state !== SnapshotState.ACTIVE) {
+			await waitForActiveSnapshot(client);
 		}
 
 		return;
