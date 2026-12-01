@@ -96,6 +96,9 @@ type SubmissionBoundaryEvent = Extract<
 
 type PendingBoundary = { event: SubmissionBoundaryEvent; now: number };
 
+// Slack truncates message text past 40,000 characters; stack traces can be longer.
+const FAILURE_NOTIFY_MAX_CHARS = 3_000;
+
 const MAX_PENDING_CONVERSATIONS = 128;
 
 const MAX_PENDING_BOUNDARIES_PER_CONVERSATION = 8;
@@ -511,11 +514,18 @@ function settle(
 		return { state: { ...state, status: 'aborted', step: 'Aborted' }, notify: 'Aborted.' };
 	}
 
-	const detail = error && error.length > 0 ? clip(error, 200) : 'see thread';
+	if (!error) {
+		return {
+			state: { ...state, status: 'failed', step: 'Failed: see thread' },
+			notify: 'Failed: see thread',
+		};
+	}
 
+	// The card's status line stays short; the thread message carries the
+	// whole error so links and provider messages survive.
 	return {
-		state: { ...state, status: 'failed', step: `Failed: ${detail}` },
-		notify: `Failed: ${detail}`,
+		state: { ...state, status: 'failed', step: `Failed: ${clip(error, 200)}` },
+		notify: `Failed: ${escapeMrkdwn(clip(error, FAILURE_NOTIFY_MAX_CHARS))}`,
 	};
 }
 

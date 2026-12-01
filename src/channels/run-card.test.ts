@@ -288,6 +288,34 @@ describe('applyCardEvent', () => {
 		expect(applied?.state.status).toBe('failed');
 		expect(applied?.notify).toBe('Failed: boom');
 	});
+
+	test('a long failure keeps the card short but posts the whole error in the thread', () => {
+		const error = `dispatch(sub-1) failed: 400: {"message":"${'x'.repeat(200)} See https://opencode.ai/docs/go/#models"}`;
+
+		const applied = applyCardEvent(
+			working(),
+			{ type: 'submission_settled', submissionId: 'sub-1', outcome: 'failed', error },
+			4_000,
+		);
+
+		expect(applied?.state.step.length).toBeLessThanOrEqual('Failed: '.length + 200);
+		expect(applied?.notify).toBe(`Failed: ${error}`);
+	});
+
+	test('the thread message shows angle brackets in the error as text', () => {
+		const applied = applyCardEvent(
+			working(),
+			{
+				type: 'submission_settled',
+				submissionId: 'sub-1',
+				outcome: 'failed',
+				error: 'bad <!channel> & <html>',
+			},
+			4_000,
+		);
+
+		expect(applied?.notify).toBe('Failed: bad &lt;!channel&gt; &amp; &lt;html&gt;');
+	});
 });
 
 describe('renderRunCard', () => {

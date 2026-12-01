@@ -117,7 +117,7 @@ afterEach(() => {
 
 test.each([
 	{ name: 'an image-capable model', modelId: 'kimi-k3', seesImages: true },
-	{ name: 'a text-only model', modelId: undefined, seesImages: false },
+	{ name: 'a text-only model', modelId: 'deepseek-v4-pro', seesImages: false },
 ])(
 	'a render and a page screenshot reach $name and can be attached to the reply',
 	async ({ modelId, seesImages }) => {
