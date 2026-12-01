@@ -11,6 +11,7 @@ import {
 	Image,
 	SandboxClass,
 	SandboxState,
+	SnapshotState,
 	type CreateSandboxFromSnapshotParams,
 	type CreateSnapshotParams,
 	type ListSandboxesQuery,
@@ -89,7 +90,8 @@ export type DaytonaClientLike = {
 	get(id: string): Promise<DaytonaSandboxLike>;
 	list(query?: ListSandboxesQuery): AsyncIterableIterator<DaytonaSandboxLike>;
 	snapshot: {
-		get(name: string): Promise<{ sandboxClass?: SandboxClass }>;
+		get(name: string): Promise<{ sandboxClass?: SandboxClass; state?: SnapshotState }>;
+		activate(name: string): Promise<{ sandboxClass?: SandboxClass; state?: SnapshotState }>;
 		create(
 			params: CreateSnapshotParams,
 			options?: { timeout?: number },
@@ -332,6 +334,12 @@ async function ensureContainerSnapshot(client: DaytonaClientLike): Promise<void>
 			throw new Error(
 				`[slack-agent] snapshot ${CONTAINER_SNAPSHOT_NAME} is ${snapshot.sandboxClass}, not container`,
 			);
+		}
+
+		// Daytona deactivates snapshots left unused for two weeks, and an
+		// inactive snapshot refuses every new sandbox.
+		if (snapshot.state === SnapshotState.INACTIVE) {
+			await client.snapshot.activate(CONTAINER_SNAPSHOT_NAME);
 		}
 
 		return;

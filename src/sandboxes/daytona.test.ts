@@ -4,6 +4,7 @@ import {
 	DaytonaProcessExecutionTimeoutError,
 	SandboxClass,
 	SandboxState,
+	SnapshotState,
 	type CreateSandboxFromSnapshotParams,
 	type CreateSnapshotParams,
 } from '@daytona/sdk';
@@ -292,6 +293,9 @@ describe('container lease', () => {
 				async get() {
 					throw new DaytonaNotFoundError('missing snapshot');
 				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
+				},
 				async create(params) {
 					snapshots.push(params);
 
@@ -322,6 +326,39 @@ describe('container lease', () => {
 		]);
 	});
 
+	test('reactivates an inactive snapshot before creating a sandbox', async () => {
+		const events: string[] = [];
+
+		const client: DaytonaClientLike = {
+			async create() {
+				events.push('create sandbox');
+
+				return createFakeSandbox({ id: 'container-1' });
+			},
+			async get() {
+				throw new DaytonaNotFoundError('missing named sandbox');
+			},
+			async *list() {},
+			snapshot: {
+				async get() {
+					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.INACTIVE };
+				},
+				async activate(name) {
+					events.push(`activate ${name}`);
+
+					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.ACTIVE };
+				},
+				async create() {
+					throw new Error('snapshot already exists');
+				},
+			},
+		};
+
+		await createContainerSandbox(client, { conversationId: 'conv-1' });
+
+		expect(events).toEqual([`activate ${CONTAINER_SNAPSHOT_NAME}`, 'create sandbox']);
+	});
+
 	test('reuses the single sandbox already labeled for the conversation', async () => {
 		const existing = createFakeSandbox({ id: 'container-existing' });
 		const created: CreateSandboxFromSnapshotParams[] = [];
@@ -343,6 +380,9 @@ describe('container lease', () => {
 			snapshot: {
 				async get() {
 					throw new Error('snapshot lookup should not run when reusing a sandbox');
+				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
 				},
 				async create() {
 					throw new Error('snapshot creation should not run when reusing a sandbox');
@@ -379,6 +419,9 @@ describe('container lease', () => {
 					async get() {
 						throw new Error('should not inspect a snapshot');
 					},
+					async activate() {
+						throw new Error('should not activate a snapshot');
+					},
 					async create() {
 						throw new Error('should not create a snapshot');
 					},
@@ -411,6 +454,9 @@ describe('container lease', () => {
 			snapshot: {
 				async get() {
 					return { sandboxClass: SandboxClass.CONTAINER };
+				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
 				},
 				async create() {
 					throw new Error('snapshot already exists');
@@ -445,6 +491,9 @@ describe('container lease', () => {
 			snapshot: {
 				async get() {
 					throw new Error('should not inspect a snapshot');
+				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
 				},
 				async create() {
 					throw new Error('should not create a snapshot');
