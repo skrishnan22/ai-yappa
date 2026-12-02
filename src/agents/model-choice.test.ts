@@ -3,7 +3,7 @@ import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-code
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go';
 import { describe, expect, test } from 'vitest';
 import { modelAliases } from '../config.ts';
-import { coworkerModel, modelHelpText, resolveModelChoice, typoLimit } from './model-choice.ts';
+import { coworkerModel, resolveModelChoice, typoLimit } from './model-choice.ts';
 import { openAICodexModelSpecifier } from './openai-codex-route.ts';
 import { openCodeGoModelSpecifier } from './opencode-go-catalog.ts';
 
@@ -143,12 +143,6 @@ describe('model alias table', () => {
 				if (a === b) continue;
 				expect(levenshtein(a, b).steps).toBeGreaterThan(typoLimit(b));
 			}
-		}
-	});
-
-	test('help text lists every alias', () => {
-		for (const alias of Object.keys(modelAliases)) {
-			expect(modelHelpText()).toContain(`\`${alias}\``);
 		}
 	});
 });

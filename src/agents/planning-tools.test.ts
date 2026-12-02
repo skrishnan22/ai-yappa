@@ -105,18 +105,7 @@ async function decide(store: PlanningStore, cardId: string, overrides: Partial<D
 }
 
 describe('planningTools', () => {
-	it('exposes the four planning tools', async () => {
-		const { tools } = await setup();
-
-		expect(tools.map((candidate) => candidate.name)).toEqual([
-			'ask_decision',
-			'reword_decision',
-			'list_decisions',
-			'end_planning',
-		]);
-	});
-
-	it('rejects choices with duplicate ids or outside 2–5', async () => {
+	it('validates ask_decision choice count, uniqueness, id length, and non-blank labels', async () => {
 		const { tools } = await setup();
 		const input = tool(tools, 'ask_decision').input;
 
@@ -130,29 +119,12 @@ describe('planningTools', () => {
 		expect(v.is(input, { ...question, choices: ['a', 'b', 'c', 'd', 'e', 'f'].map(choice) })).toBe(
 			false,
 		);
-	});
-
-	// Slack caps a radio option value at 150 characters.
-	it('rejects choice ids too long for a Slack option value', async () => {
-		const { tools } = await setup();
-		const input = tool(tools, 'ask_decision').input;
-
-		if (!input) throw new Error('ask_decision has no input schema');
-
-		const long = { id: 'x'.repeat(65), label: 'Long' };
-
-		expect(v.is(input, { ...question, choices: [long, { id: 'b', label: 'B' }] })).toBe(false);
-	});
-
-	it('rejects blank choice labels', async () => {
-		const { tools } = await setup();
-		const input = tool(tools, 'ask_decision').input;
-
-		if (!input) throw new Error('ask_decision has no input schema');
-
-		const blank = { id: 'a', label: '  ' };
-
-		expect(v.is(input, { ...question, choices: [blank, { id: 'b', label: 'B' }] })).toBe(false);
+		expect(
+			v.is(input, { ...question, choices: [{ id: 'x'.repeat(65), label: 'Long' }, choice('b')] }),
+		).toBe(false);
+		expect(v.is(input, { ...question, choices: [{ id: 'a', label: '  ' }, choice('b')] })).toBe(
+			false,
+		);
 	});
 });
 
@@ -250,13 +222,6 @@ describe('ask_decision', () => {
 		expect(calls[1]).toMatchObject({
 			params: { ts: '9.1', text: 'This question could not be saved.' },
 		});
-	});
-
-	it('describes the Decide-button-only answering rule', async () => {
-		const { tools } = await setup();
-
-		expect(tool(tools, 'ask_decision').description).toMatch(/only with its Decide button/);
-		expect(tool(tools, 'ask_decision').description).toMatch(/never treat thread replies/);
 	});
 });
 

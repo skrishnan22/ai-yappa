@@ -216,10 +216,10 @@ describe('replyBlocksSchema', () => {
 		);
 	});
 
-	test('rejects oversized tables instead of truncating them', () => {
-		const long = text('x'.repeat(10_001));
+	test('rejects oversized tables (including coerced strings) instead of truncating them', () => {
+		const long = 'x'.repeat(10_001);
 
-		expect(issues([table([[text('A')], [long]]), table([[text('B')], [long]])])).toEqual([
+		expect(issues([table([[text('A')], [text(long)]]), table([['B'], [long]])])).toEqual([
 			expect.stringMatching(/data_table cells total 20004 characters/),
 		]);
 	});
@@ -263,14 +263,6 @@ describe('replyBlocksSchema', () => {
 				},
 			],
 		});
-	});
-
-	test('counts coerced table cell strings toward the message character limit', () => {
-		const long = 'x'.repeat(10_001);
-
-		expect(issues([table([['A'], [long]]), table([['B'], [long]])])).toEqual([
-			expect.stringMatching(/data_table cells total 20004 characters/),
-		]);
 	});
 
 	test('rejects empty cells and bare text where the object type is ambiguous', () => {

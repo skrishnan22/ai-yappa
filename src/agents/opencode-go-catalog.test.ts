@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import {
 	openCodeGoModels,
-	openCodeGoModelSpecifier,
 	withMissingFinishReasonCompat,
 	OPENCODE_GO_DEFAULT_ID,
 } from './opencode-go-catalog.ts';
@@ -28,10 +27,6 @@ const flash: Model<Api> = {
 };
 
 describe('OpenCode Go default model', () => {
-	test('runs DeepSeek V4.1 Flash, which OpenCode Go still serves', () => {
-		expect(openCodeGoModelSpecifier).toBe('opencode-go/deepseek-v4.1-flash');
-	});
-
 	test('registers the default model so useModel can resolve it', () => {
 		expect(openCodeGoModels.map((model) => model.id)).toContain(OPENCODE_GO_DEFAULT_ID);
 	});

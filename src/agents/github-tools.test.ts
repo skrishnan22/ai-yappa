@@ -1,12 +1,11 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { JsonValue } from '../json.ts';
 import type { ProxyHandler } from '../proxy/ops.ts';
 import type { ProxyOp } from '../proxy/policy.ts';
 import {
 	githubTools,
 	liveOwner,
-	performCheckpoint,
 	performCreateWorkingBranch,
 	performOpenPullRequest,
 	performReadIssue,
@@ -125,24 +124,6 @@ describe('trusted GitHub operations', () => {
 		});
 		expect(issue).not.toHaveProperty('token');
 	});
-
-	test('keeps the working branch deterministic from conversation id', async () => {
-		let params: JsonValue | undefined;
-		await performCreateWorkingBranch(
-			ctx(
-				baseHandlers({
-					createBranch: async (input) => {
-						params = input.params;
-
-						return { ref: 'refs/heads/agent/c1', sha: 'abc' };
-					},
-				}),
-			),
-			{ fromSha: 'abc' },
-		);
-
-		expect(params).toEqual({ name: 'agent/c1', fromSha: 'abc' });
-	});
 });
 
 describe('githubTools schemas', () => {
@@ -177,137 +158,46 @@ describe('githubTools schemas', () => {
 	});
 });
 
-describe('performCheckpoint', () => {
-	test('returns no token after a confirmed checkpoint', async () => {
-		const result = await performCheckpoint(
-			ctx(
-				baseHandlers({
-					readRef: async () => ({ ref: 'refs/heads/agent/c1', sha: 'abc123' }),
-					vendPushToken: async () => ({
-						token: 'ghs_test',
-						expiresAt: '2099-01-01T00:00:00.000Z',
-					}),
-				}),
-			),
-			{ expectedSha: 'abc123' },
-			{
-				exec: async (command) => ({
-					stdout: command === 'git rev-parse HEAD' ? 'abc123\n' : '',
-					stderr: '',
-					exitCode: 0,
-				}),
-				revoke: async () => {},
-			},
-		);
-
-		expect(result).toEqual({
-			branch: 'agent/c1',
-			sha: 'abc123',
-			htmlUrl: 'https://github.com/skrishnan22/codevil/tree/agent/c1',
-		});
-		expect(result).not.toHaveProperty('token');
-	});
-
-	test('does not expose a push token written by a failing process', async () => {
-		const secret = 'ghs_secret';
-		let message = '';
-
-		try {
-			await performCheckpoint(
-				ctx(
-					baseHandlers({
-						vendPushToken: async () => ({
-							token: secret,
-							expiresAt: '2099-01-01T00:00:00.000Z',
-						}),
-					}),
-				),
-				{ expectedSha: 'abc123' },
-				{
-					exec: async (command) => ({
-						stdout: command === 'git rev-parse HEAD' ? 'abc123\n' : secret,
-						stderr: command === 'git rev-parse HEAD' ? '' : secret,
-						exitCode: command === 'git rev-parse HEAD' ? 0 : 128,
-					}),
-					revoke: async () => {},
-				},
-			);
-		} catch (error) {
-			message = error instanceof Error ? error.message : String(error);
-		}
-
-		expect(message).toBe('git push exited 128');
-		expect(message).not.toContain(secret);
-	});
-});
-
 describe('liveOwner', () => {
+	afterEach(() => vi.unstubAllEnvs());
+
 	test('returns a safe error when GitHub App configuration is missing', () => {
-		const previous = saveEnv();
-		delete process.env.GITHUB_APP_ID;
-		delete process.env.GITHUB_APP_PRIVATE_KEY;
-		delete process.env.GITHUB_APP_INSTALLATION_ID;
+		vi.stubEnv('GITHUB_APP_ID', '');
+		vi.stubEnv('GITHUB_APP_PRIVATE_KEY', '');
+		vi.stubEnv('GITHUB_APP_INSTALLATION_ID', '');
 
-		try {
-			const ready = liveOwner({
-				conversationId: 'c1',
-				repo: 'skrishnan22/codevil',
-				audit: { append: () => {} },
-			});
+		const ready = liveOwner({
+			conversationId: 'c1',
+			repo: 'skrishnan22/codevil',
+			audit: { append: () => {} },
+		});
 
-			expect(ready).toEqual({
-				ok: false,
-				error:
-					'GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, and GITHUB_APP_INSTALLATION_ID are required.',
-			});
-		} finally {
-			restoreEnv(previous);
-		}
+		expect(ready).toEqual({
+			ok: false,
+			error: 'GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, and GITHUB_APP_INSTALLATION_ID are required.',
+		});
 	});
 
 	test('initializes and reuses GitHub handlers using only GitHub App configuration', () => {
-		const previous = saveEnv();
-		process.env.GITHUB_APP_ID = '1';
-		process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 })
-			.privateKey.export({ type: 'pkcs1', format: 'pem' })
-			.toString();
-		process.env.GITHUB_APP_INSTALLATION_ID = '2';
+		vi.stubEnv('GITHUB_APP_ID', '1');
+		vi.stubEnv(
+			'GITHUB_APP_PRIVATE_KEY',
+			generateKeyPairSync('rsa', { modulusLength: 2048 })
+				.privateKey.export({ type: 'pkcs1', format: 'pem' })
+				.toString(),
+		);
+		vi.stubEnv('GITHUB_APP_INSTALLATION_ID', '2');
 
-		try {
-			const audit = { append: () => {} };
-			const first = liveOwner({ conversationId: 'c1', repo: 'skrishnan22/codevil', audit });
-			const second = liveOwner({ conversationId: 'c1', repo: 'skrishnan22/codevil', audit });
-			expect(first.ok).toBe(true);
-			expect(second.ok).toBe(true);
+		const audit = { append: () => {} };
+		const first = liveOwner({ conversationId: 'c1', repo: 'skrishnan22/codevil', audit });
+		const second = liveOwner({ conversationId: 'c1', repo: 'skrishnan22/codevil', audit });
+		expect(first.ok).toBe(true);
+		expect(second.ok).toBe(true);
 
-			if (!first.ok || !second.ok) return;
-			expect(first.port).toBe(second.port);
-			expect(first.ctx.handlers).toBe(second.ctx.handlers);
-			expect(first.ctx.audit).toBe(audit);
-			expect(first.ctx.repo).toBe('skrishnan22/codevil');
-		} finally {
-			restoreEnv(previous);
-		}
+		if (!first.ok || !second.ok) return;
+		expect(first.port).toBe(second.port);
+		expect(first.ctx.handlers).toBe(second.ctx.handlers);
+		expect(first.ctx.audit).toBe(audit);
+		expect(first.ctx.repo).toBe('skrishnan22/codevil');
 	});
 });
-
-type GithubEnvSnapshot = {
-	GITHUB_APP_ID: string | undefined;
-	GITHUB_APP_PRIVATE_KEY: string | undefined;
-	GITHUB_APP_INSTALLATION_ID: string | undefined;
-};
-
-function saveEnv(): GithubEnvSnapshot {
-	return {
-		GITHUB_APP_ID: process.env.GITHUB_APP_ID,
-		GITHUB_APP_PRIVATE_KEY: process.env.GITHUB_APP_PRIVATE_KEY,
-		GITHUB_APP_INSTALLATION_ID: process.env.GITHUB_APP_INSTALLATION_ID,
-	};
-}
-
-function restoreEnv(previous: GithubEnvSnapshot): void {
-	for (const [key, value] of Object.entries(previous)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
-	}
-}

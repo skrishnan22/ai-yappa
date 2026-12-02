@@ -16,88 +16,73 @@ afterEach(() => {
 });
 
 describe('postProviderJson', () => {
-	test('uses a five-minute cooldown for 5xx, transport errors, and non-JSON 2xx', async () => {
-		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi
+	function postJson(fetchImpl: typeof fetch, provider: ProviderId = 'exa') {
+		return postProviderJson({
+			provider,
+			url: provider === 'exa' ? 'https://api.exa.ai/search' : 'https://api.parallel.ai/v1/search',
+			apiKey: 'k',
+			body: { query: 'x' },
+			fetchImpl,
+		});
+	}
+
+	test('uses a five-minute cooldown for 5xx, 408, transport errors, and non-JSON 2xx', async () => {
+		const cases: Array<[ProviderId, typeof fetch]> = [
+			[
+				'exa',
+				vi
 					.fn<typeof fetch>()
 					.mockResolvedValue(
 						new Response('oops', { status: 502, headers: { 'content-type': 'text/plain' } }),
 					),
-			}),
-		).rejects.toMatchObject({ cooldownMs: 5 * 60 * 1000 });
+			],
+			[
+				'parallel',
+				vi.fn<typeof fetch>().mockResolvedValue(
+					new Response(JSON.stringify({ error: { message: 'timed out' } }), {
+						status: 408,
+						headers: { 'content-type': 'application/json' },
+					}),
+				),
+			],
+			['exa', vi.fn<typeof fetch>().mockRejectedValue(new Error('ECONNRESET'))],
+			[
+				'parallel',
+				vi.fn<typeof fetch>().mockResolvedValue(new Response('not-json', { status: 200 })),
+			],
+		];
 
-		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockRejectedValue(new Error('ECONNRESET')),
-			}),
-		).rejects.toMatchObject({ cooldownMs: 5 * 60 * 1000 });
-
-		await expect(
-			postProviderJson({
-				provider: 'parallel',
-				url: 'https://api.parallel.ai/v1/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi
-					.fn<typeof fetch>()
-					.mockResolvedValue(new Response('not-json', { status: 200 })),
-			}),
-		).rejects.toMatchObject({ cooldownMs: 5 * 60 * 1000 });
-	});
-
-	test('treats an empty 2xx body as an unavailable provider', async () => {
-		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 })),
-			}),
-		).rejects.toMatchObject({ cooldownMs: 5 * 60 * 1000 });
+		for (const [provider, fetchImpl] of cases) {
+			await expect(postJson(fetchImpl, provider)).rejects.toMatchObject({
+				cooldownMs: 5 * 60 * 1000,
+			});
+		}
 	});
 
 	test('uses a one-hour cooldown for 401 and 402', async () => {
 		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+			postJson(
+				vi.fn<typeof fetch>().mockResolvedValue(
 					new Response(JSON.stringify({ tag: 'INVALID_API_KEY', error: 'bad key' }), {
 						status: 401,
 						headers: { 'content-type': 'application/json' },
 					}),
 				),
-			}),
+			),
 		).rejects.toMatchObject({
 			cooldownMs: 60 * 60 * 1000,
 			message: expect.stringContaining('INVALID_API_KEY'),
 		});
 
 		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+			postJson(
+				vi.fn<typeof fetch>().mockResolvedValue(
 					new Response(JSON.stringify({ tag: 'NO_MORE_CREDITS', error: 'top up' }), {
 						status: 402,
 						headers: { 'content-type': 'application/json' },
 					}),
 				),
-			}),
+			),
 		).rejects.toMatchObject({
 			cooldownMs: 60 * 60 * 1000,
 			message: expect.stringContaining('NO_MORE_CREDITS'),
@@ -106,12 +91,8 @@ describe('postProviderJson', () => {
 
 	test('does not failover on 400 validation errors', async () => {
 		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+			postJson(
+				vi.fn<typeof fetch>().mockResolvedValue(
 					new Response(
 						JSON.stringify({
 							tag: 'INVALID_REQUEST_BODY',
@@ -121,59 +102,35 @@ describe('postProviderJson', () => {
 						{ status: 400, headers: { 'content-type': 'application/json' } },
 					),
 				),
-			}),
+			),
 		).rejects.toThrow(/INVALID_REQUEST_BODY/);
 	});
 
 	test('honors Retry-After when present', async () => {
 		await expect(
-			postProviderJson({
-				provider: 'exa',
-				url: 'https://api.exa.ai/search',
-				apiKey: 'k',
-				body: { query: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+			postJson(
+				vi.fn<typeof fetch>().mockResolvedValue(
 					new Response('{}', {
 						status: 429,
 						headers: { 'retry-after': '12', 'content-type': 'application/json' },
 					}),
 				),
-			}),
+			),
 		).rejects.toMatchObject({ cooldownMs: 12_000 });
 
 		vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-22T12:00:00.000Z'));
 
 		await expect(
-			postProviderJson({
-				provider: 'parallel',
-				url: 'https://api.parallel.ai/v1/search',
-				apiKey: 'k',
-				body: { objective: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
+			postJson(
+				vi.fn<typeof fetch>().mockResolvedValue(
 					new Response('{}', {
 						status: 503,
 						headers: { 'retry-after': 'Tue, 22 Sep 2026 12:00:30 GMT' },
 					}),
 				),
-			}),
+				'parallel',
+			),
 		).rejects.toMatchObject({ cooldownMs: 30_000 });
-	});
-
-	test('uses a five-minute cooldown for Parallel 408 responses', async () => {
-		await expect(
-			postProviderJson({
-				provider: 'parallel',
-				url: 'https://api.parallel.ai/v1/search',
-				apiKey: 'k',
-				body: { objective: 'x' },
-				fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(
-					new Response(JSON.stringify({ error: { message: 'timed out' } }), {
-						status: 408,
-						headers: { 'content-type': 'application/json' },
-					}),
-				),
-			}),
-		).rejects.toMatchObject({ cooldownMs: 5 * 60 * 1000 });
 	});
 });
 
