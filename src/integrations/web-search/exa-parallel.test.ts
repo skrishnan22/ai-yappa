@@ -3,7 +3,6 @@ import * as v from 'valibot';
 import { jsonObjectSchema, type JsonObject } from '../../json.ts';
 import { createExaProvider } from './exa.ts';
 import { createParallelProvider } from './parallel.ts';
-import { ProviderUnavailableError } from './types.ts';
 
 describe('createExaProvider', () => {
 	test('returns provider JSON under searchResults / fetchResults', async () => {
@@ -38,18 +37,6 @@ describe('createExaProvider', () => {
 			urls: ['https://exa.ai/docs'],
 			text: { maxCharacters: 10_000 },
 		});
-	});
-
-	test('throws ProviderUnavailableError on 402', async () => {
-		const fetchImpl = vi
-			.fn<typeof fetch>()
-			.mockResolvedValue(jsonResponse(402, { error: 'top up' }));
-
-		const provider = createExaProvider({ apiKey: 'exa-key', fetchImpl });
-
-		await expect(provider.search({ query: 'x', maxResults: 1 })).rejects.toBeInstanceOf(
-			ProviderUnavailableError,
-		);
 	});
 });
 

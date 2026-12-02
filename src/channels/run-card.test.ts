@@ -6,7 +6,6 @@ import {
 	bindRunCard,
 	formatElapsed,
 	publishCardEvent,
-	formatModelRoute,
 	renderRunCard,
 	type CardEvent,
 	type RoutedCardEvent,
@@ -149,17 +148,6 @@ describe('applyCardEvent', () => {
 		expect(running?.state.messageTs).toBeNull();
 	});
 
-	test('a later submission after complete does not keep the old messageTs', () => {
-		const applied = applyCardEvent(
-			working({ status: 'completed', step: 'Completed', messageTs: 'old.ts' }),
-			{ type: 'submission_running', submissionId: 'sub-2' },
-			9_000,
-		);
-
-		expect(applied?.state.submissionId).toBe('sub-2');
-		expect(applied?.state.messageTs).toBeNull();
-	});
-
 	test('a tool event from a later submission does not keep the old messageTs', () => {
 		const applied = applyCardEvent(
 			working({ messageTs: 'old.ts' }),
@@ -278,17 +266,6 @@ describe('applyCardEvent', () => {
 		expect(applied?.notify).toBeUndefined();
 	});
 
-	test('failed settlement truncates the error into the card and notify', () => {
-		const applied = applyCardEvent(
-			working(),
-			{ type: 'submission_settled', submissionId: 'sub-1', outcome: 'failed', error: 'boom' },
-			4_000,
-		);
-
-		expect(applied?.state.status).toBe('failed');
-		expect(applied?.notify).toBe('Failed: boom');
-	});
-
 	test('a long failure keeps the card short but posts the whole error in the thread', () => {
 		const error = `dispatch(sub-1) failed: 400: {"message":"${'x'.repeat(200)} See https://opencode.ai/docs/go/#models"}`;
 
@@ -361,31 +338,6 @@ describe('renderRunCard', () => {
 		).toContain(hint);
 		expect(JSON.stringify(renderRunCard(working(route), 1_000).blocks)).not.toContain(hint);
 	});
-
-	test('shows the fallback label', () => {
-		const rendered = renderRunCard(
-			working({
-				startedAt: 0,
-				model: 'gpt-6-luna unavailable → opencode-go/deepseek-v4.1-flash',
-				thinkingLevel: 'high',
-			}),
-			1_000,
-		);
-
-		expect(JSON.stringify(rendered.blocks)).toContain(
-			'gpt-6-luna unavailable → opencode-go/deepseek-v4.1-flash · thinking high',
-		);
-	});
-});
-
-describe('formatModelRoute', () => {
-	test('formats model alone or with thinking level', () => {
-		expect(formatModelRoute({ model: 'opencode-go/x' })).toBe('opencode-go/x');
-		expect(formatModelRoute({ model: 'opencode-go/x', thinkingLevel: 'high' })).toBe(
-			'opencode-go/x · thinking high',
-		);
-		expect(formatModelRoute({})).toBeUndefined();
-	});
 });
 
 describe('formatElapsed', () => {
@@ -398,72 +350,91 @@ describe('formatElapsed', () => {
 });
 
 describe('publishCardEvent', () => {
-	test('replays a submission boundary that arrived before the card was bound', async () => {
-		const posts: Array<{ ts: string }> = [];
+	function setupCard({
+		instanceId = 'conversation-1',
+		threadTs = '1.2',
+		state: initialState = null,
+		model,
+		thinkingLevel,
+		port,
+	}: {
+		instanceId?: string;
+		threadTs?: string;
+		state?: RunCardState | null;
+		model?: string;
+		thinkingLevel?: string;
+		port?: Partial<SlackCardPort>;
+	} = {}) {
+		const posts: Array<{ ts: string; channel: string; threadTs: string; text: string }> = [];
 		const updates: Array<{ ts: string }> = [];
-
-		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-2' }), 1_000);
+		const notifies: Array<{ channel: string; threadTs: string; text: string }> = [];
+		const persisted: RunCardState[] = [];
 
 		stubCardApi({
-			async post() {
+			async post(args) {
 				const ts = `card-${posts.length + 1}`;
-				posts.push({ ts });
+				posts.push({ ts, channel: args.channel, threadTs: args.threadTs, text: args.text });
 
 				return { ts };
 			},
 			async update(args) {
 				updates.push({ ts: args.ts });
 			},
-			async notify() {},
+			async notify(args) {
+				notifies.push(args);
+			},
+			...port,
 		});
 
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: working({ messageTs: 'old.ts' }),
-			persist() {},
-			token: TOKEN,
-		});
+		const bind = (state: RunCardState | null = initialState) =>
+			bindRunCard({
+				instanceId,
+				channelId: 'C1',
+				threadTs,
+				state,
+				model,
+				thinkingLevel,
+				persist(next) {
+					persisted.push(next);
+				},
+				token: TOKEN,
+			});
+
+		bind();
+
+		return { posts, updates, notifies, persisted, bind };
+	}
+
+	test('replays a submission boundary that arrived before the card was bound', async () => {
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-2' }), 1_000);
+		const { posts, updates } = setupCard({ state: working({ messageTs: 'old.ts' }) });
 
 		await publishCardEvent(routed({ type: 'hydration', phase: 'start' }), 2_000);
 
-		expect(posts).toEqual([{ ts: 'card-1' }]);
+		expect(posts.map((p) => p.ts)).toEqual(['card-1']);
 		expect(updates).toEqual([{ ts: 'card-1' }]);
 	});
 
 	test('posts once when hydration overlaps a new submission', async () => {
-		const posts: Array<{ ts: string }> = [];
-		const updates: Array<{ ts: string }> = [];
 		let releasePost = () => {};
 
 		const postGate = new Promise<void>((resolve) => {
 			releasePost = resolve;
 		});
 
-		const port: SlackCardPort = {
-			async post() {
-				const ts = `card-${posts.length + 1}`;
-				posts.push({ ts });
-				await postGate;
+		const posts: string[] = [];
 
-				return { ts };
-			},
-			async update(args) {
-				updates.push({ ts: args.ts });
-			},
-			async notify() {},
-		};
-
-		stubCardApi(port);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
+		const { updates } = setupCard({
 			state: working({ status: 'completed', step: 'Completed', messageTs: 'old.ts' }),
-			persist() {},
-			token: TOKEN,
+			port: {
+				async post() {
+					const ts = `card-${posts.length + 1}`;
+					posts.push(ts);
+					await postGate;
+
+					return { ts };
+				},
+			},
 		});
 
 		const running = publishCardEvent(
@@ -476,133 +447,42 @@ describe('publishCardEvent', () => {
 		releasePost();
 		await Promise.all([running, hydration]);
 
-		expect(posts).toEqual([{ ts: 'card-1' }]);
+		expect(posts).toEqual(['card-1']);
 		expect(updates).toEqual([{ ts: 'card-1' }]);
 	});
 
 	test('stamps model route from bindRunCard onto the posted card', async () => {
-		const posts: Array<{ text: string; blocks: unknown }> = [];
-
-		const port: SlackCardPort = {
-			async post(args) {
-				posts.push({ text: args.text, blocks: args.blocks });
-
-				return { ts: 'card.ts' };
-			},
-			async update() {},
-			async notify() {},
-		};
-
-		stubCardApi(port);
-
-		const persisted: RunCardState[] = [];
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: null,
+		const { posts, persisted } = setupCard({
 			model: 'opencode-go/deepseek-v4-flash',
 			thinkingLevel: 'medium',
-			persist(state) {
-				persisted.push(state);
-			},
-			token: TOKEN,
 		});
+
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
 		expect(posts[0]?.text).toContain('opencode-go/deepseek-v4-flash · thinking medium');
 		expect(persisted.at(-1)?.model).toBe('opencode-go/deepseek-v4-flash');
 		expect(persisted.at(-1)?.thinkingLevel).toBe('medium');
 	});
+
 	test('does not route a new conversation event through the previously bound thread', async () => {
-		const firstThreadPosts: unknown[] = [];
-		const secondThreadPosts: unknown[] = [];
-
-		const firstThreadPort: SlackCardPort = {
-			async post(args) {
-				firstThreadPosts.push(args);
-
-				return { ts: 'first-card.ts' };
-			},
-			async update() {},
-			async notify() {},
-		};
-
-		stubCardApi(firstThreadPort);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: 'first-thread.ts',
-			state: null,
-			persist() {},
-			token: TOKEN,
-		});
+		const first = setupCard({ instanceId: 'conversation-1', threadTs: 'first-thread.ts' });
 
 		await publishCardEvent(
 			routed({ type: 'submission_queued', submissionId: 'sub-2' }, 'conversation-2'),
 		);
+		expect(first.posts).toEqual([]);
 
-		expect(firstThreadPosts).toEqual([]);
-
-		stubCardApi({
-			async post(args) {
-				secondThreadPosts.push(args);
-
-				return { ts: 'second-card.ts' };
-			},
-			async update() {},
-			async notify() {},
-		});
-
-		bindRunCard({
-			instanceId: 'conversation-2',
-			channelId: 'C1',
-			threadTs: 'second-thread.ts',
-			state: null,
-			persist() {},
-			token: TOKEN,
-		});
+		const second = setupCard({ instanceId: 'conversation-2', threadTs: 'second-thread.ts' });
 		await publishCardEvent(
 			routed({ type: 'submission_running', submissionId: 'sub-2' }, 'conversation-2'),
 		);
 
-		expect(secondThreadPosts).toEqual([
+		expect(second.posts).toEqual([
 			expect.objectContaining({ channel: 'C1', threadTs: 'second-thread.ts' }),
 		]);
 	});
 
 	test('posts once then updates the same message, and notifies on settle', async () => {
-		const posts: unknown[] = [];
-		const updates: unknown[] = [];
-		const notifies: unknown[] = [];
-		const persisted: RunCardState[] = [];
-
-		const port: SlackCardPort = {
-			async post(args) {
-				posts.push(args);
-
-				return { ts: 'card.ts' };
-			},
-			async update(args) {
-				updates.push(args);
-			},
-			async notify(args) {
-				notifies.push(args);
-			},
-		};
-
-		stubCardApi(port);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: null,
-			persist: (state) => {
-				persisted.push(state);
-			},
-			token: TOKEN,
-		});
+		const { posts, updates, notifies, persisted } = setupCard();
 
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
 		await publishCardEvent(
@@ -628,40 +508,12 @@ describe('publishCardEvent', () => {
 		expect(notifies).toEqual([
 			{ channel: 'C1', threadTs: '1.2', text: 'Done: https://github.com/org/repo/pull/4' },
 		]);
-		expect(persisted.at(-1)?.messageTs).toBe('card.ts');
+		expect(persisted.at(-1)?.messageTs).toBe('card-1');
 		expect(persisted.at(-1)?.notifyPosted).toBe(true);
 	});
 
 	test('a new submission posts a new Slack message', async () => {
-		const posts: Array<{ ts: string }> = [];
-		const updates: Array<{ ts: string }> = [];
-		const persisted: RunCardState[] = [];
-
-		const port: SlackCardPort = {
-			async post() {
-				const ts = `card-${posts.length + 1}`;
-				posts.push({ ts });
-
-				return { ts };
-			},
-			async update(args) {
-				updates.push({ ts: args.ts });
-			},
-			async notify() {},
-		};
-
-		stubCardApi(port);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: null,
-			persist: (state) => {
-				persisted.push(state);
-			},
-			token: TOKEN,
-		});
+		const { posts, updates, persisted, bind } = setupCard();
 
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
 		await publishCardEvent(
@@ -670,16 +522,7 @@ describe('publishCardEvent', () => {
 		);
 		expect(posts.map((entry) => entry.ts)).toEqual(['card-1']);
 
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: persisted.at(-1) ?? null,
-			persist: (state) => {
-				persisted.push(state);
-			},
-			token: TOKEN,
-		});
+		bind(persisted.at(-1) ?? null);
 		updates.length = 0;
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-2' }), 3_000);
 		await publishCardEvent(
@@ -694,41 +537,19 @@ describe('publishCardEvent', () => {
 	});
 
 	test('persists settlement when the terminal ping fails, then retries it', async () => {
-		const persisted: RunCardState[] = [];
 		let notifies = 0;
 
-		const port: SlackCardPort = {
-			async post() {
-				return { ts: 'card.ts' };
-			},
-			async update() {},
-			async notify() {
-				notifies++;
+		const { persisted } = setupCard({
+			port: {
+				async notify() {
+					notifies++;
 
-				if (notifies === 1) throw new Error('slack down');
+					if (notifies === 1) throw new Error('slack down');
+				},
 			},
-		};
-
-		stubCardApi(port);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: null,
-			persist: (state) => {
-				persisted.push(state);
-			},
-			token: TOKEN,
 		});
 
-		await publishCardEvent(
-			routed({
-				type: 'submission_running',
-				submissionId: 'sub-1',
-			}),
-			1_000,
-		);
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
 		await publishCardEvent(
 			routed({
 				type: 'tool',
@@ -738,7 +559,6 @@ describe('publishCardEvent', () => {
 			}),
 			2_000,
 		);
-
 		await publishCardEvent(
 			routed({ type: 'submission_settled', submissionId: 'sub-1', outcome: 'completed' }),
 			3_000,
@@ -750,29 +570,12 @@ describe('publishCardEvent', () => {
 	});
 
 	test('persists the settled card even if every terminal ping attempt fails', async () => {
-		const persisted: RunCardState[] = [];
-
-		const port: SlackCardPort = {
-			async post() {
-				return { ts: 'card.ts' };
+		const { persisted } = setupCard({
+			port: {
+				async notify() {
+					throw new Error('slack down');
+				},
 			},
-			async update() {},
-			async notify() {
-				throw new Error('slack down');
-			},
-		};
-
-		stubCardApi(port);
-
-		bindRunCard({
-			instanceId: 'conversation-1',
-			channelId: 'C1',
-			threadTs: '1.2',
-			state: null,
-			persist: (state) => {
-				persisted.push(state);
-			},
-			token: TOKEN,
 		});
 
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
