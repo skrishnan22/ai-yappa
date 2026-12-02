@@ -246,13 +246,19 @@ describe('githubHandlers', () => {
 	});
 });
 
-describe('normalizeGithubAppPrivateKey', () => {
-	const rsaPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs1', format: 'pem' })
-		.toString();
+const testRsaPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
+	.privateKey.export({ type: 'pkcs1', format: 'pem' })
+	.toString();
 
+const testAppEnv = {
+	GITHUB_APP_ID: '1',
+	GITHUB_APP_PRIVATE_KEY: testRsaPem,
+	GITHUB_APP_INSTALLATION_ID: '2',
+};
+
+describe('normalizeGithubAppPrivateKey', () => {
 	test('accepts escaped newlines and wrapping quotes', () => {
-		const escaped = `"${rsaPem.replaceAll('\n', '\\n')}"`;
+		const escaped = `"${testRsaPem.replaceAll('\n', '\\n')}"`;
 		const normalized = normalizeGithubAppPrivateKey(escaped);
 		expect(normalized).toContain('BEGIN RSA PRIVATE KEY');
 		expect(normalized).toContain('\n');
@@ -284,10 +290,6 @@ describe('normalizeGithubAppPrivateKey', () => {
 });
 
 describe('createGitHubPort', () => {
-	const rsaPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs1', format: 'pem' })
-		.toString();
-
 	test('requests a token for exactly one repository and sends a User-Agent', async () => {
 		const seen: { userAgent: string; body: JsonValue | null }[] = [];
 		const original = globalThis.fetch;
@@ -314,11 +316,7 @@ describe('createGitHubPort', () => {
 		globalThis.fetch = fakeFetch;
 
 		try {
-			const port = createGitHubPort({
-				GITHUB_APP_ID: '1',
-				GITHUB_APP_PRIVATE_KEY: rsaPem,
-				GITHUB_APP_INSTALLATION_ID: '2',
-			});
+			const port = createGitHubPort(testAppEnv);
 
 			await port.createInstallationToken({
 				repo: 'skrishnan22/codevil',
@@ -337,16 +335,6 @@ describe('createGitHubPort', () => {
 });
 
 describe('listInstallationRepositories', () => {
-	const rsaPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs1', format: 'pem' })
-		.toString();
-
-	const env = {
-		GITHUB_APP_ID: '1',
-		GITHUB_APP_PRIVATE_KEY: rsaPem,
-		GITHUB_APP_INSTALLATION_ID: '2',
-	};
-
 	test('pages through every repository with an unscoped token, then revokes it', async () => {
 		const requests: { method: string; url: string; body: string | undefined }[] = [];
 		const original = globalThis.fetch;
@@ -375,7 +363,7 @@ describe('listInstallationRepositories', () => {
 		globalThis.fetch = fakeFetch;
 
 		try {
-			const names = await listInstallationRepositories(env);
+			const names = await listInstallationRepositories(testAppEnv);
 
 			expect(names).toHaveLength(101);
 			expect(names.at(-1)).toBe('acme/api');
@@ -392,15 +380,7 @@ describe('listInstallationRepositories', () => {
 });
 
 describe('findInstallationRepository', () => {
-	const rsaPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs1', format: 'pem' })
-		.toString();
-
-	const env = {
-		GITHUB_APP_ID: '1',
-		GITHUB_APP_PRIVATE_KEY: rsaPem,
-		GITHUB_APP_INSTALLATION_ID: '2',
-	};
+	const env = testAppEnv;
 
 	async function withMint<T>(
 		mint: Response,

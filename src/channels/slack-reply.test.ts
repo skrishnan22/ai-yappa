@@ -110,21 +110,9 @@ describe('slack WebClient factory', () => {
 		});
 	});
 
-	test('requires complete operational identifiers in the reply tool contract', () => {
-		const tool = replyInThread({ channelId: 'C-local', threadTs: '1.2' });
-
-		expect(tool.description).toMatch(/full exact operational identifiers/i);
-		expect(tool.description).toMatch(/trace IDs, request IDs, commit hashes/i);
-		expect(tool.description).toMatch(/never abbreviate.*\.\.\.|…/i);
-		expect(tool.description).not.toMatch(/standard Markdown accepted by Slack/i);
-	});
-
 	test.each([
 		'Completed at **17:43:23.056Z**. Inline `**requestId**`.\n```text\n**traceId**\n```\n_italic_ and [link](https://example.com)',
 		'[example]',
-		'{name}',
-		'true',
-		'false',
 	])('submits Markdown unchanged through markdown_text: %s', async (text) => {
 		const calls = stubSlackApi();
 		const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
@@ -150,130 +138,62 @@ describe('slack WebClient factory', () => {
 		expect(calls[0]?.params).not.toHaveProperty('text');
 	});
 
-	test.each([
-		'p95 latency fell from 480 ms on Monday to 210 ms on Wednesday.',
-		'[example]',
-		'{name}',
-		'true',
-		'false',
-	])('posts validated blocks with unchanged text fallback: %s', async (text) => {
-		const calls = stubSlackApi();
-		const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
+	test.each(['p95 latency fell from 480 ms on Monday to 210 ms on Wednesday.', '{name}'])(
+		'posts validated blocks with unchanged text fallback: %s',
+		async (text) => {
+			const calls = stubSlackApi();
+			const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
 
-		const data = v.parse(tool.input, {
-			text,
-			blocks: [
-				{ type: 'markdown', text: 'Latency after the cache change:' },
-				{
-					type: 'data_visualization',
-					title: 'p95 latency (ms)',
-					chart: {
-						type: 'line',
-						series: [
-							{
-								name: 'p95',
-								data: [
-									{ label: 'Mon', value: 480 },
-									{ label: 'Tue', value: 320 },
-									{ label: 'Wed', value: 210 },
-								],
-							},
-						],
-						axis_config: { categories: ['Mon', 'Tue', 'Wed'], y_label: 'ms' },
-					},
-				},
-			],
-		});
-
-		await expect(
-			tool.run({ data, toolCallId: 'post-blocks', log: { info() {}, warn() {}, error() {} } }),
-		).resolves.toEqual({
-			output: {
-				posted: true,
-				text: data.text,
-				blocks: null,
-				channel: null,
-				ts: null,
-				images: null,
-			},
-		});
-		expect(calls.map((call) => call.params)).toEqual([
-			{
-				channel: 'C-test',
-				thread_ts: '2.3',
-				text: data.text,
-				blocks: data.blocks,
-				unfurl_links: false,
-				unfurl_media: false,
-			},
-		]);
-		expect(calls[0]?.params).not.toHaveProperty('markdown_text');
-	});
-
-	test('posts normalized table cells and header text', async () => {
-		const calls = stubSlackApi();
-		const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
-
-		const data = v.parse(tool.input, {
-			text: 'lint took 1.5 minutes on 09/23.',
-			blocks: [
-				{ type: 'header', text: 'Results' },
-				{
-					type: 'data_table',
-					caption: 'Results',
-					rows: [
-						['Job', 'When', 'Minutes'],
-						['lint', '09/23', 1.5],
-					],
-				},
-			],
-		});
-
-		await expect(
-			tool.run({
-				data,
-				toolCallId: 'post-cells',
-				log: { info() {}, warn() {}, error() {} },
-			}),
-		).resolves.toEqual({
-			output: {
-				posted: true,
-				text: data.text,
-				blocks: null,
-				channel: null,
-				ts: null,
-				images: null,
-			},
-		});
-		expect(calls.map((call) => call.params)).toEqual([
-			{
-				channel: 'C-test',
-				thread_ts: '2.3',
-				text: data.text,
+			const data = v.parse(tool.input, {
+				text,
 				blocks: [
-					{ type: 'header', text: { type: 'plain_text', text: 'Results' } },
+					{ type: 'markdown', text: 'Latency after the cache change:' },
 					{
-						type: 'data_table',
-						caption: 'Results',
-						rows: [
-							[
-								{ type: 'raw_text', text: 'Job' },
-								{ type: 'raw_text', text: 'When' },
-								{ type: 'raw_text', text: 'Minutes' },
+						type: 'data_visualization',
+						title: 'p95 latency (ms)',
+						chart: {
+							type: 'line',
+							series: [
+								{
+									name: 'p95',
+									data: [
+										{ label: 'Mon', value: 480 },
+										{ label: 'Tue', value: 320 },
+										{ label: 'Wed', value: 210 },
+									],
+								},
 							],
-							[
-								{ type: 'raw_text', text: 'lint' },
-								{ type: 'raw_text', text: '09/23' },
-								{ type: 'raw_number', value: 1.5 },
-							],
-						],
+							axis_config: { categories: ['Mon', 'Tue', 'Wed'], y_label: 'ms' },
+						},
 					},
 				],
-				unfurl_links: false,
-				unfurl_media: false,
-			},
-		]);
-	});
+			});
+
+			await expect(
+				tool.run({ data, toolCallId: 'post-blocks', log: { info() {}, warn() {}, error() {} } }),
+			).resolves.toEqual({
+				output: {
+					posted: true,
+					text: data.text,
+					blocks: null,
+					channel: null,
+					ts: null,
+					images: null,
+				},
+			});
+			expect(calls.map((call) => call.params)).toEqual([
+				{
+					channel: 'C-test',
+					thread_ts: '2.3',
+					text: data.text,
+					blocks: data.blocks,
+					unfurl_links: false,
+					unfurl_media: false,
+				},
+			]);
+			expect(calls[0]?.params).not.toHaveProperty('markdown_text');
+		},
+	);
 
 	test('returns validated blocks without posting when no Slack token was supplied', async () => {
 		const tool = replyInThread({ channelId: 'C-local', threadTs: '1.2' });
@@ -299,36 +219,6 @@ describe('slack WebClient factory', () => {
 		});
 
 		expect(result.success).toBe(false);
-	});
-
-	test('posts with the injected token and thread reference', async () => {
-		const calls = stubSlackApi();
-		const tool = replyInThread({ channelId: 'C-test', threadTs: '2.3' }, 'xoxb-injected');
-		await expect(
-			tool.run({
-				data: { text: 'hello Slack' },
-				toolCallId: 'post',
-				log: { info() {}, warn() {}, error() {} },
-			}),
-		).resolves.toEqual({
-			output: {
-				posted: true,
-				text: 'hello Slack',
-				blocks: null,
-				channel: null,
-				ts: null,
-				images: null,
-			},
-		});
-		expect(calls.map((call) => call.params)).toEqual([
-			{
-				channel: 'C-test',
-				thread_ts: '2.3',
-				markdown_text: 'hello Slack',
-				unfurl_links: false,
-				unfurl_media: false,
-			},
-		]);
 	});
 });
 

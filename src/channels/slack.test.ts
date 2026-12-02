@@ -139,28 +139,33 @@ function eventPayload({
 	};
 }
 
+function recordingRuntime(exists = true) {
+	const dispatchRequests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
+
+	const runtime: SlackRuntime = {
+		dispatch: async (_agent, request) => {
+			dispatchRequests.push(request);
+
+			return {
+				submissionId: 'submission',
+				acceptedAt: '2026-10-10T00:00:00.000Z',
+				uid: 'uid',
+			};
+		},
+		getAgentInstance: async () => (exists ? { id: 'instance', uid: 'uid' } : null),
+	};
+
+	return { runtime, dispatchRequests };
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	__resetSlackClientForTests();
+});
+
 describe('Slack ingress', () => {
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		__resetSlackClientForTests();
-	});
-
 	test('attributes a follow-up to its author rather than the thread starter', async () => {
-		const dispatchRequests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
-
-		const runtime: SlackRuntime = {
-			dispatch: async (_agent, request) => {
-				dispatchRequests.push(request);
-
-				return {
-					submissionId: 'submission',
-					acceptedAt: '2026-09-27T00:00:00.000Z',
-					uid: 'uid',
-				};
-			},
-			getAgentInstance: async () => ({ id: 'instance', uid: 'uid' }),
-		};
-
+		const { runtime, dispatchRequests } = recordingRuntime();
 		stubSlackApi(async () => ({ ok: true, messages: [] }));
 
 		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
@@ -201,21 +206,7 @@ describe('Slack ingress', () => {
 	});
 
 	test('leaves model arguments untouched on a later app mention', async () => {
-		const dispatchRequests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
-
-		const runtime: SlackRuntime = {
-			dispatch: async (_agent, request) => {
-				dispatchRequests.push(request);
-
-				return {
-					submissionId: 'submission',
-					acceptedAt: '2026-09-27T00:00:00.000Z',
-					uid: 'uid',
-				};
-			},
-			getAgentInstance: async () => ({ id: 'instance', uid: 'uid' }),
-		};
-
+		const { runtime, dispatchRequests } = recordingRuntime();
 		stubSlackApi(async () => ({ ok: true, messages: [] }));
 
 		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
@@ -238,43 +229,12 @@ describe('Slack ingress', () => {
 			body: '<@UBOT> $model:luna continue',
 		});
 	});
+
 	describe('Slack Connect', () => {
-		function recordingRuntime() {
-			const dispatchRequests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
-
-			const runtime: SlackRuntime = {
-				dispatch: async (_agent, request) => {
-					dispatchRequests.push(request);
-
-					return {
-						submissionId: 'submission',
-						acceptedAt: '2026-10-10T00:00:00.000Z',
-						uid: 'uid',
-					};
-				},
-				getAgentInstance: async () => ({ id: 'instance', uid: 'uid' }),
-			};
-
-			return { runtime, dispatchRequests };
-		}
-
-		async function deliver(payload: SlackEventPayload) {
-			const { runtime, dispatchRequests } = recordingRuntime();
-			const calls = stubSlackApi(async () => ({ ok: true, messages: [] }));
-			const channel = createSlackChannelForEnv(env, codexAuth, runtime);
-			const response = await channel.route().fetch(signedEventRequest(payload));
-
-			expect(response.status).toBe(200);
-
-			return {
-				dispatchRequests,
-				refusals: calls.filter((call) => call.method === 'chat.postMessage'),
-			};
-		}
-
-		test('refuses a mention from another organization', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+		test.each([
+			{
+				name: 'refuses a mention from another organization',
+				payload: eventPayload({
 					eventId: 'Ev-external-mention',
 					type: 'app_mention',
 					user: 'U_EXTERNAL',
@@ -283,16 +243,12 @@ describe('Slack ingress', () => {
 					userTeam: 'T_OTHER',
 					sharedExternally: true,
 				}),
-			);
-
-			expect(dispatchRequests).toHaveLength(0);
-			expect(refusals).toHaveLength(1);
-			expect(stringParam(refusals[0]!, 'text')).toContain('members of this workspace');
-		});
-
-		test('refuses an external reply in a thread that has a Coworker', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+				dispatched: 0,
+				refusalText: 'members of this workspace',
+			},
+			{
+				name: 'refuses an external reply in a thread that has a Coworker',
+				payload: eventPayload({
 					eventId: 'Ev-external-reply',
 					type: 'message',
 					user: 'U_EXTERNAL',
@@ -301,15 +257,12 @@ describe('Slack ingress', () => {
 					userTeam: 'T_OTHER',
 					sharedExternally: true,
 				}),
-			);
-
-			expect(dispatchRequests).toHaveLength(0);
-			expect(refusals).toHaveLength(1);
-		});
-
-		test('refuses a shared-channel mention that names no sender team', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+				dispatched: 0,
+				refusalText: '',
+			},
+			{
+				name: 'refuses a shared-channel mention that names no sender team',
+				payload: eventPayload({
 					eventId: 'Ev-unknown-team',
 					type: 'app_mention',
 					user: 'U_UNKNOWN',
@@ -317,15 +270,12 @@ describe('Slack ingress', () => {
 					ts: THREAD_TS,
 					sharedExternally: true,
 				}),
-			);
-
-			expect(dispatchRequests).toHaveLength(0);
-			expect(refusals).toHaveLength(1);
-		});
-
-		test('does not trust `team` in place of `user_team` in a shared channel', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+				dispatched: 0,
+				refusalText: '',
+			},
+			{
+				name: 'does not trust `team` in place of `user_team` in a shared channel',
+				payload: eventPayload({
 					eventId: 'Ev-team-only',
 					type: 'app_mention',
 					user: 'U_UNKNOWN',
@@ -334,15 +284,12 @@ describe('Slack ingress', () => {
 					team: WORKSPACE_TEAM,
 					sharedExternally: true,
 				}),
-			);
-
-			expect(dispatchRequests).toHaveLength(0);
-			expect(refusals).toHaveLength(1);
-		});
-
-		test('admits a member whose plain message names only `team` outside Slack Connect', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+				dispatched: 0,
+				refusalText: '',
+			},
+			{
+				name: 'admits a member whose plain message names only `team` outside Slack Connect',
+				payload: eventPayload({
 					eventId: 'Ev-team-member',
 					type: 'message',
 					user: FOLLOW_UP_USER,
@@ -350,15 +297,12 @@ describe('Slack ingress', () => {
 					ts: '1710000000.000002',
 					team: WORKSPACE_TEAM,
 				}),
-			);
-
-			expect(dispatchRequests).toHaveLength(1);
-			expect(refusals).toHaveLength(0);
-		});
-
-		test('admits a workspace member in a shared channel', async () => {
-			const { dispatchRequests, refusals } = await deliver(
-				eventPayload({
+				dispatched: 1,
+				refusalText: undefined,
+			},
+			{
+				name: 'admits a workspace member in a shared channel',
+				payload: eventPayload({
 					eventId: 'Ev-member-shared',
 					type: 'app_mention',
 					user: FOLLOW_UP_USER,
@@ -367,32 +311,24 @@ describe('Slack ingress', () => {
 					userTeam: WORKSPACE_TEAM,
 					sharedExternally: true,
 				}),
-			);
+				dispatched: 1,
+				refusalText: undefined,
+			},
+		])('$name', async ({ payload, dispatched, refusalText }) => {
+			const { runtime, dispatchRequests } = recordingRuntime();
+			const calls = stubSlackApi(async () => ({ ok: true, messages: [] }));
+			const channel = createSlackChannelForEnv(env, codexAuth, runtime);
+			const response = await channel.route().fetch(signedEventRequest(payload));
+			const refusals = calls.filter((call) => call.method === 'chat.postMessage');
 
-			expect(dispatchRequests).toHaveLength(1);
-			expect(refusals).toHaveLength(0);
+			expect(response.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(dispatched);
+			expect(refusals).toHaveLength(refusalText === undefined ? 0 : 1);
+			expect(refusals[0] ? stringParam(refusals[0], 'text') : '').toContain(refusalText ?? '');
 		});
 	});
+
 	describe('planning threads', () => {
-		function recordingRuntime() {
-			const dispatchRequests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
-
-			const runtime: SlackRuntime = {
-				dispatch: async (_agent, request) => {
-					dispatchRequests.push(request);
-
-					return {
-						submissionId: 'submission',
-						acceptedAt: '2026-10-10T00:00:00.000Z',
-						uid: 'uid',
-					};
-				},
-				getAgentInstance: async () => ({ id: 'instance', uid: 'uid' }),
-			};
-
-			return { runtime, dispatchRequests };
-		}
-
 		// Only the session flag is read on the events path.
 		function planningWithSession(isActive: () => boolean): PlanningStore {
 			const unused = async (): Promise<never> => {
@@ -443,27 +379,18 @@ describe('Slack ingress', () => {
 			logged.mockRestore();
 		});
 
-		test('an unmentioned reply during a session is neither dispatched nor answered', async () => {
+		test('an unmentioned reply is quiet during a session and dispatched once it ends', async () => {
 			const { runtime, dispatchRequests } = recordingRuntime();
 			const calls = stubSlackApi(async () => ({ ok: true, messages: [] }));
-			const planning = planningWithSession(() => true);
-			const channel = createSlackChannelForEnv(env, codexAuth, runtime, planning);
-
-			const response = await channel.route().fetch(signedEventRequest(reply('Ev-quiet')));
-
-			expect(response.status).toBe(200);
-			expect(dispatchRequests).toHaveLength(0);
-			expect(calls.filter((call) => call.method === 'chat.postMessage')).toHaveLength(0);
-		});
-
-		test('the same reply is dispatched once the session ends', async () => {
-			const { runtime, dispatchRequests } = recordingRuntime();
-			stubSlackApi(async () => ({ ok: true, messages: [] }));
 			let active = true;
 			const planning = planningWithSession(() => active);
 			const channel = createSlackChannelForEnv(env, codexAuth, runtime, planning);
 
-			await channel.route().fetch(signedEventRequest(reply('Ev-during')));
+			const quietResponse = await channel.route().fetch(signedEventRequest(reply('Ev-during')));
+			expect(quietResponse.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(0);
+			expect(calls.filter((call) => call.method === 'chat.postMessage')).toHaveLength(0);
+
 			active = false;
 			await channel.route().fetch(signedEventRequest(reply('Ev-after')));
 
@@ -591,11 +518,6 @@ describe('direct messages and channels without a default repo', () => {
 
 	const DM_TS = '1710000100.000001';
 
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		__resetSlackClientForTests();
-	});
-
 	function dmPayload(eventId: string, text: string, threadTs?: string): SlackEventPayload {
 		const event: SlackEventPayload['event'] = {
 			type: 'message',
@@ -621,22 +543,12 @@ describe('direct messages and channels without a default repo', () => {
 	}
 
 	async function deliver(payload: SlackEventPayload, exists: boolean) {
-		const requests: Array<Parameters<SlackRuntime['dispatch']>[1]> = [];
-
-		const runtime: SlackRuntime = {
-			dispatch: async (_agent, request) => {
-				requests.push(request);
-
-				return { submissionId: 's', acceptedAt: '2026-10-13T00:00:00.000Z', uid: 'uid' };
-			},
-			getAgentInstance: async () => (exists ? { id: 'instance', uid: 'uid' } : null),
-		};
-
+		const { runtime, dispatchRequests } = recordingRuntime(exists);
 		stubSlackApi(async () => ({ ok: true, messages: [] }));
 		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
 		await channel.route().fetch(signedEventRequest(payload));
 
-		return requests;
+		return dispatchRequests;
 	}
 
 	test('a top-level DM starts a conversation with no repo', async () => {

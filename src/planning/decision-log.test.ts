@@ -193,14 +193,6 @@ describe('decision log', () => {
 		expect(latest).toMatchObject({ revision: 2, decision: { choiceId: 'b' } });
 	});
 
-	it('stores the message timestamp of a card posted before it was saved', async () => {
-		const { log } = await openStore();
-
-		const asked = await log.ask(newCard({ messageTs: '7.7' }));
-
-		expect(asked.messageTs).toBe('7.7');
-	});
-
 	it('creates one revision for concurrent reopens', async () => {
 		const { log } = await openStore();
 

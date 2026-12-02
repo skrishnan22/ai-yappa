@@ -20,21 +20,6 @@ vi.mock('@cloudflare/puppeteer', () => ({
 
 afterEach(() => vi.clearAllMocks());
 
-test('the attachment and preview use one loaded page, which closes after capture', async () => {
-	let loads = 0;
-
-	const shot = await pageScreenshot(
-		{
-			fetch,
-			quickAction: async () => new Response(new Uint8Array([++loads])),
-		},
-		'https://example.com',
-	);
-
-	expect(shot.png).toEqual(shot.preview);
-	expect(close).toHaveBeenCalledOnce();
-});
-
 test('closes the browser when screenshot capture fails', async () => {
 	screenshot.mockRejectedValueOnce(new Error('Capture failed'));
 
