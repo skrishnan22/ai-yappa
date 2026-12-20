@@ -1,5 +1,5 @@
 import { defineTool } from '@flue/runtime';
-import { WebClient } from '@slack/web-api';
+import { ErrorCode, WebClient } from '@slack/web-api';
 import * as v from 'valibot';
 import { jsonObjectSchema } from '../json.ts';
 import type { StoredArtifact } from '../visuals/artifact-store.ts';
@@ -76,6 +76,26 @@ const imagesSchema = v.pipe(
 /** Looks up one of this conversation's rendered artifacts. */
 export type FindArtifact = (artifactId: string) => Promise<StoredArtifact | undefined>;
 
+const slackPlatformErrorSchema = v.object({
+	code: v.literal(ErrorCode.PlatformError),
+	data: v.object({
+		error: v.string(),
+		response_metadata: v.optional(
+			v.object({
+				messages: v.optional(v.array(v.string())),
+			}),
+		),
+	}),
+});
+
+function rejectedSlackReply(code: string, messages: string[] = []): Error {
+	const detail = messages.length > 0 ? `: ${messages.join(' ')}` : '';
+
+	return new Error(
+		`Slack rejected the reply (${code})${detail}. Nothing was posted. Fix the named block, or resend the same complete reply without it.`,
+	);
+}
+
 export function replyInThread(
 	ref: { channelId: string; threadTs: string },
 	slackBotToken?: string,
@@ -89,6 +109,7 @@ export function replyInThread(
 			'Add `blocks` (native Slack Block Kit) only when a chart, table, or composed layout helps the reader; then `text` is the notification and screen-reader fallback and must state the substantive takeaway, including a verbal summary of any chart.',
 			'Allowed blocks: markdown, header, divider, text-only section and context, data_visualization, and data_table. Cells may be raw_text, raw_number, a string, or a number. Header text may be plain_text or a string. Images, accessories, and interactive elements are rejected.',
 			`Add \`images\` (at most ${MAX_REPLY_IMAGES}) to attach visuals you rendered with render_visual or captured with browse_page: each is { artifactId, altText }. They are uploaded under the message; \`text\` must still carry the takeaway, and altText (at most ${MAX_ALT_TEXT_LENGTH} characters) describes the image for screen readers.`,
+			'Send the whole answer in one reply. If Slack rejects a reply with blocks, nothing was posted: fix the named block or resend the complete reply without it rather than splitting the answer across several messages.',
 			'Compute chart and table values from the repo or tools; never estimate them.',
 			'Include full exact operational identifiers; never abbreviate trace IDs, request IDs, commit hashes, or similar values with ... or ….',
 		].join(' '),
@@ -118,13 +139,28 @@ export function replyInThread(
 
 			const client = getSlackClient(slackBotToken);
 
-			const result = await client.chat.postMessage({
-				channel: ref.channelId,
-				thread_ts: ref.threadTs,
-				...(data.blocks ? { text: data.text, blocks: data.blocks } : { markdown_text: data.text }),
-				unfurl_links: false,
-				unfurl_media: false,
-			});
+			let result: Awaited<ReturnType<SlackBotClient['chat']['postMessage']>>;
+
+			try {
+				result = await client.chat.postMessage({
+					channel: ref.channelId,
+					thread_ts: ref.threadTs,
+					...(data.blocks
+						? { text: data.text, blocks: data.blocks }
+						: { markdown_text: data.text }),
+					unfurl_links: false,
+					unfurl_media: false,
+				});
+			} catch (error) {
+				const parsed = v.safeParse(slackPlatformErrorSchema, error);
+
+				if (!parsed.success) throw error;
+
+				throw rejectedSlackReply(
+					parsed.output.data.error,
+					parsed.output.data.response_metadata?.messages,
+				);
+			}
 
 			let posted: ImagePosting | null = null;
 
