@@ -25,6 +25,8 @@ export const CONTAINER_SNAPSHOT_NAME = 'slack-agent-container-v2';
 
 export const CONTAINER_AUTO_STOP_MINUTES = 3;
 
+const IDLE_RECHECK_MS = (CONTAINER_AUTO_STOP_MINUTES - 1) * 60_000;
+
 export const CONTAINER_AUTO_ARCHIVE_MINUTES = 7 * 24 * 60;
 
 export const CONTAINER_RESOURCES = { cpu: 2, memory: 4, disk: 3 };
@@ -208,20 +210,54 @@ function raceSandboxDeath<T>(
 }
 
 class DaytonaSandboxDriver implements SandboxDriver {
+	private lastActivityAt = Date.now();
+	private restarting: Promise<void> | undefined;
+
 	constructor(private sandbox: DaytonaSandboxLike) {}
 
-	private guarded<T>(operation: string, call: Promise<T>, signal?: AbortSignal): Promise<T> {
-		return raceSandboxDeath(this.sandbox, operation, call, signal);
+	private async ensureRunning(): Promise<void> {
+		const idle = Date.now() - this.lastActivityAt >= IDLE_RECHECK_MS;
+
+		const stopped =
+			this.sandbox.state === SandboxState.STOPPED || this.sandbox.state === SandboxState.ARCHIVED;
+
+		if (!idle && !stopped) return;
+
+		if (!this.restarting) {
+			this.restarting = (async () => {
+				try {
+					await startConversationSandbox(this.sandbox);
+					this.lastActivityAt = Date.now();
+				} finally {
+					this.restarting = undefined;
+				}
+			})();
+		}
+
+		await this.restarting;
+	}
+
+	private async guarded<T>(
+		operation: string,
+		call: () => Promise<T>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		await this.ensureRunning();
+		signal?.throwIfAborted();
+		const result = await raceSandboxDeath(this.sandbox, operation, call(), signal);
+		this.lastActivityAt = Date.now();
+
+		return result;
 	}
 
 	async readFile(path: string): Promise<string> {
-		const bytes = await this.guarded('readFile', this.sandbox.fs.downloadFile(path));
+		const bytes = await this.guarded('readFile', () => this.sandbox.fs.downloadFile(path));
 
 		return bytes.toString('utf8');
 	}
 
 	async readFileBuffer(path: string): Promise<Uint8Array> {
-		const bytes = await this.guarded('readFile', this.sandbox.fs.downloadFile(path));
+		const bytes = await this.guarded('readFile', () => this.sandbox.fs.downloadFile(path));
 
 		return new Uint8Array(bytes);
 	}
@@ -230,11 +266,11 @@ class DaytonaSandboxDriver implements SandboxDriver {
 		const file =
 			content instanceof Uint8Array ? Buffer.from(content) : Buffer.from(content, 'utf8');
 
-		await this.guarded('writeFile', this.sandbox.fs.uploadFile(file, path));
+		await this.guarded('writeFile', () => this.sandbox.fs.uploadFile(file, path));
 	}
 
 	async stat(path: string): Promise<FileStat> {
-		const details = await this.guarded('stat', this.sandbox.fs.getFileDetails(path));
+		const details = await this.guarded('stat', () => this.sandbox.fs.getFileDetails(path));
 
 		return {
 			isFile: !details.isDir,
@@ -245,14 +281,14 @@ class DaytonaSandboxDriver implements SandboxDriver {
 	}
 
 	async readdir(path: string): Promise<string[]> {
-		const entries = await this.guarded('readdir', this.sandbox.fs.listFiles(path));
+		const entries = await this.guarded('readdir', () => this.sandbox.fs.listFiles(path));
 
 		return entries.map((entry) => entry.name);
 	}
 
 	async exists(path: string): Promise<boolean> {
 		try {
-			await this.guarded('exists', this.sandbox.fs.getFileDetails(path));
+			await this.guarded('exists', () => this.sandbox.fs.getFileDetails(path));
 
 			return true;
 		} catch (error) {
@@ -277,12 +313,12 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			return;
 		}
 
-		await this.guarded('mkdir', this.sandbox.fs.createFolder(path, '755'));
+		await this.guarded('mkdir', () => this.sandbox.fs.createFolder(path, '755'));
 	}
 
 	async rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void> {
 		try {
-			await this.guarded('rm', this.sandbox.fs.deleteFile(path, options?.recursive === true));
+			await this.guarded('rm', () => this.sandbox.fs.deleteFile(path, options?.recursive === true));
 		} catch (error) {
 			if (error instanceof SandboxDiedError) throw error;
 
@@ -317,8 +353,7 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			options?.timeoutMs === undefined ? undefined : Math.ceil(options.timeoutMs / 1000);
 
 		try {
-			const response = await this.guarded(
-				operation,
+			const response = await this.guarded(operation, () =>
 				this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
 				options?.signal,
 			);

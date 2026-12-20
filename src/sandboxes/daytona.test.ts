@@ -303,6 +303,63 @@ describe('daytona factory', () => {
 		expect(refreshData).toHaveBeenCalledTimes(probes);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	test('restarts a sandbox that auto-stopped during an idle gap before the next call', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		let serverStopped = false;
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push('refresh');
+
+			if (serverStopped) sandbox.state = 'stopped';
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverStopped = false;
+			sandbox.state = 'started';
+		};
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			if (sandbox.state !== 'started') {
+				throw new Error('sandbox is not started');
+			}
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+
+		// Active calls within the idle threshold do not probe refreshData.
+		const initial = await flueSandbox.readFile('a.txt');
+		expect(initial).toBe('contents:/workspace/a.txt');
+		expect(events).toEqual(['read:/workspace/a.txt']);
+
+		// After >2 minutes without Daytona calls, the container auto-stopped on the server.
+		serverStopped = true;
+		await vi.advanceTimersByTimeAsync(3 * 60_000);
+
+		// Concurrent tool calls serialize into one restart and both succeed.
+		const [first, second] = await Promise.all([
+			flueSandbox.readFile('b.txt'),
+			flueSandbox.readFile('c.txt'),
+		]);
+
+		expect(first).toBe('contents:/workspace/b.txt');
+		expect(second).toBe('contents:/workspace/c.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh',
+			'start',
+			'read:/workspace/b.txt',
+			'read:/workspace/c.txt',
+		]);
+	});
 });
 
 describe('container lease', () => {

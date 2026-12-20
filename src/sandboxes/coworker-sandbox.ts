@@ -21,6 +21,7 @@ import {
 	createGrepTool,
 	createReadTool,
 	createWriteTool,
+	SandboxDiedError,
 	sandboxFromDriver,
 	type FileStat,
 	type Sandbox,
@@ -66,7 +67,22 @@ export function coworkerSandbox({
 				return repoSandbox;
 			};
 
-			return sandboxFromDriver(delegatingDriver(target), cwd);
+			const run = async <T>(operation: (sandbox: Sandbox) => Promise<T>): Promise<T> => {
+				const sandbox = await target();
+				const active = repoSandbox;
+
+				try {
+					return await operation(sandbox);
+				} catch (error) {
+					if (error instanceof SandboxDiedError && active && repoSandbox === active) {
+						repoSandbox = undefined;
+					}
+
+					throw error;
+				}
+			};
+
+			return sandboxFromDriver(delegatingDriver(run), cwd);
 		},
 		tools(sandbox) {
 			const standard = repo()
@@ -85,17 +101,19 @@ export function coworkerSandbox({
 	};
 }
 
-function delegatingDriver(target: () => Promise<Sandbox>): SandboxDriver {
+function delegatingDriver(
+	run: <T>(operation: (sandbox: Sandbox) => Promise<T>) => Promise<T>,
+): SandboxDriver {
 	return {
-		readFile: async (path) => (await target()).readFile(path),
-		readFileBuffer: async (path) => (await target()).readFileBuffer(path),
-		writeFile: async (path, content) => (await target()).writeFile(path, content),
-		stat: async (path) => (await target()).stat(path),
-		readdir: async (path) => (await target()).readdir(path),
-		exists: async (path) => (await target()).exists(path),
-		mkdir: async (path, options) => (await target()).mkdir(path, options),
-		rm: async (path, options) => (await target()).rm(path, options),
-		exec: async (command, options) => (await target()).exec(command, options),
+		readFile: (path) => run((sandbox) => sandbox.readFile(path)),
+		readFileBuffer: (path) => run((sandbox) => sandbox.readFileBuffer(path)),
+		writeFile: (path, content) => run((sandbox) => sandbox.writeFile(path, content)),
+		stat: (path) => run((sandbox) => sandbox.stat(path)),
+		readdir: (path) => run((sandbox) => sandbox.readdir(path)),
+		exists: (path) => run((sandbox) => sandbox.exists(path)),
+		mkdir: (path, options) => run((sandbox) => sandbox.mkdir(path, options)),
+		rm: (path, options) => run((sandbox) => sandbox.rm(path, options)),
+		exec: (command, options) => run((sandbox) => sandbox.exec(command, options)),
 	};
 }
 
