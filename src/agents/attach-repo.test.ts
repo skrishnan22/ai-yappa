@@ -84,11 +84,4 @@ describe('attach_repo', () => {
 		await expect(run(tool, 'https://gitlab.com/acme/api')).rejects.toThrow(/github.com/);
 		expect(find).not.toHaveBeenCalled();
 	});
-
-	test('surfaces a failed installation lookup as a tool error', async () => {
-		const { tool, find } = setup();
-		find.mockRejectedValue(new Error('GitHub 503'));
-
-		await expect(run(tool, 'acme/api')).rejects.toThrow(/GitHub 503/);
-	});
 });

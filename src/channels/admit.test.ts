@@ -8,173 +8,116 @@ import {
 } from './admit.ts';
 
 describe('decideAdmit', () => {
-	test('refuses an external user', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.app_mention',
-				external: true,
-				repo: 'https://github.com/org/pilot.git',
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'refuse-external' });
-	});
+	const PILOT = 'https://github.com/org/pilot.git';
 
-	test('a mention in a channel with no default repo dispatches without one', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.app_mention',
+	test.each([
+		[
+			'refuses an external mention',
+			{ signalType: 'slack.app_mention' as const, external: true, repo: PILOT },
+			{ kind: 'refuse-external' },
+		],
+		[
+			'dispatches a mention with no default repo',
+			{ signalType: 'slack.app_mention' as const, external: false, repo: undefined },
+			{ kind: 'dispatch', repo: undefined },
+		],
+		[
+			'dispatches a mention with a default repo',
+			{ signalType: 'slack.app_mention' as const, external: false, repo: PILOT },
+			{ kind: 'dispatch', repo: PILOT },
+		],
+		[
+			'dispatches a direct message',
+			{ signalType: 'slack.direct_message' as const, external: false, repo: undefined },
+			{ kind: 'dispatch', repo: undefined },
+		],
+		[
+			'refuses an external direct message',
+			{ signalType: 'slack.direct_message' as const, external: true, repo: undefined },
+			{ kind: 'refuse-external' },
+		],
+		[
+			'drops an unmentioned reply when no conversation exists',
+			{ signalType: 'slack.message' as const, external: false, repo: PILOT },
+			{ kind: 'drop-untracked' },
+		],
+		[
+			'silently drops an untracked reply from an external user',
+			{ signalType: 'slack.message' as const, external: true, repo: PILOT },
+			{ kind: 'drop-untracked' },
+		],
+		[
+			'continues an existing conversation on unmentioned reply',
+			{
+				signalType: 'slack.message' as const,
 				external: false,
-				repo: undefined,
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'dispatch', repo: undefined });
-	});
-
-	test('a direct message creates a conversation', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.direct_message',
-				external: false,
-				repo: undefined,
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'dispatch', repo: undefined });
-	});
-
-	test('an external direct message is refused', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.direct_message',
-				external: true,
-				repo: undefined,
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'refuse-external' });
-	});
-
-	test('a mention creates a conversation when none exists', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.app_mention',
-				external: false,
-				repo: 'https://github.com/org/pilot.git',
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'dispatch', repo: 'https://github.com/org/pilot.git' });
-	});
-
-	test('an unmentioned reply does not create a conversation', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.message',
-				external: false,
-				repo: 'https://github.com/org/pilot.git',
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'drop-untracked' });
-	});
-
-	test('an untracked reply from an external user is silently dropped', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.message',
-				external: true,
-				repo: 'https://github.com/org/pilot.git',
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'drop-untracked' });
-	});
-
-	test('an untracked reply in an unmapped channel is silently dropped', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.message',
-				external: false,
-				repo: undefined,
-				conversationExists: false,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'drop-untracked' });
-	});
-
-	test('an unmentioned reply continues an existing conversation', () => {
-		expect(
-			decideAdmit({
-				signalType: 'slack.message',
-				external: false,
-				repo: 'https://github.com/org/pilot.git',
+				repo: PILOT,
 				conversationExists: true,
-				planningActive: false,
-			}),
-		).toEqual({ kind: 'dispatch', repo: 'https://github.com/org/pilot.git' });
-	});
-	test('an external reply to an existing conversation is refused', () => {
+			},
+			{ kind: 'dispatch', repo: PILOT },
+		],
+		[
+			'refuses an external reply to an existing conversation',
+			{
+				signalType: 'slack.message' as const,
+				external: true,
+				repo: PILOT,
+				conversationExists: true,
+			},
+			{ kind: 'refuse-external' },
+		],
+		[
+			'drops an unmentioned reply during a planning session',
+			{
+				signalType: 'slack.message' as const,
+				external: false,
+				repo: PILOT,
+				conversationExists: true,
+				planningActive: true,
+			},
+			{ kind: 'drop-planning' },
+		],
+		[
+			'dispatches a mention during a planning session',
+			{
+				signalType: 'slack.app_mention' as const,
+				external: false,
+				repo: PILOT,
+				conversationExists: true,
+				planningActive: true,
+			},
+			{ kind: 'dispatch', repo: PILOT },
+		],
+		[
+			'dispatches a direct message during a planning session',
+			{
+				signalType: 'slack.direct_message' as const,
+				external: false,
+				repo: undefined,
+				conversationExists: true,
+				planningActive: true,
+			},
+			{ kind: 'dispatch', repo: undefined },
+		],
+		[
+			'still refuses an external reply during a planning session',
+			{
+				signalType: 'slack.message' as const,
+				external: true,
+				repo: PILOT,
+				conversationExists: true,
+				planningActive: true,
+			},
+			{ kind: 'refuse-external' },
+		],
+	])('%s', (_name, input, expected) => {
 		expect(
 			decideAdmit({
-				signalType: 'slack.message',
-				external: true,
-				repo: 'https://github.com/org/pilot.git',
-				conversationExists: true,
+				conversationExists: false,
 				planningActive: false,
+				...input,
 			}),
-		).toEqual({ kind: 'refuse-external' });
-	});
-
-	describe('during a planning session', () => {
-		test('an unmentioned reply is dropped', () => {
-			expect(
-				decideAdmit({
-					signalType: 'slack.message',
-					external: false,
-					repo: 'https://github.com/org/pilot.git',
-					conversationExists: true,
-					planningActive: true,
-				}),
-			).toEqual({ kind: 'drop-planning' });
-		});
-
-		test('a mention is dispatched', () => {
-			expect(
-				decideAdmit({
-					signalType: 'slack.app_mention',
-					external: false,
-					repo: 'https://github.com/org/pilot.git',
-					conversationExists: true,
-					planningActive: true,
-				}),
-			).toEqual({ kind: 'dispatch', repo: 'https://github.com/org/pilot.git' });
-		});
-
-		test('a direct message is dispatched', () => {
-			expect(
-				decideAdmit({
-					signalType: 'slack.direct_message',
-					external: false,
-					repo: undefined,
-					conversationExists: true,
-					planningActive: true,
-				}),
-			).toEqual({ kind: 'dispatch', repo: undefined });
-		});
-
-		test('an external reply is still refused', () => {
-			expect(
-				decideAdmit({
-					signalType: 'slack.message',
-					external: true,
-					repo: 'https://github.com/org/pilot.git',
-					conversationExists: true,
-					planningActive: true,
-				}),
-			).toEqual({ kind: 'refuse-external' });
-		});
+		).toEqual(expected);
 	});
 });
 

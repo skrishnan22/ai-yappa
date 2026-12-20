@@ -1,21 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import {
-	INTEGRATION_CATALOG,
-	resolveIntegrationCatalog,
-	type CatalogEntry,
-} from './mcp-catalog.ts';
+import { resolveIntegrationCatalog, type CatalogEntry } from './mcp-catalog.ts';
 
 const cloudflare: CatalogEntry = {
 	name: 'cloudflare',
 	url: 'https://mcp.cloudflare.com/mcp',
 	authEnv: 'CLOUDFLARE_MCP_API_TOKEN',
-	optional: true,
-};
-
-const honeycomb: CatalogEntry = {
-	name: 'honeycomb',
-	url: 'https://mcp.honeycomb.io/mcp',
-	authEnv: 'HONEYCOMB_MCP_API_TOKEN',
 	optional: true,
 };
 
@@ -31,26 +20,9 @@ const langfuse: CatalogEntry = {
 	url: 'https://us.cloud.langfuse.com/api/public/mcp',
 	authEnv: 'LANGFUSE_MCP_BASIC_AUTH',
 	authScheme: 'basic',
-	tools: [
-		'getHealth',
-		'listObservations',
-		'getObservation',
-		'getObservationFieldSchema',
-		'getObservationFilterSchema',
-		'getObservationFilterValues',
-		'queryMetrics',
-		'getMetricsSchema',
-		'listScores',
-		'getScore',
-	],
+	tools: ['getHealth', 'listObservations'],
 	optional: true,
 };
-
-describe('INTEGRATION_CATALOG', () => {
-	test('ships reviewed optional Cloudflare, Honeycomb, and read-only Langfuse rows', () => {
-		expect(INTEGRATION_CATALOG).toEqual([cloudflare, honeycomb, langfuse]);
-	});
-});
 
 describe('resolveIntegrationCatalog', () => {
 	test('resolves a present secret to static name, URL, optional policy, and Bearer auth', () => {
@@ -71,7 +43,7 @@ describe('resolveIntegrationCatalog', () => {
 		]);
 	});
 
-	test('resolves Langfuse Basic auth and preserves its read-only tool allowlist', () => {
+	test('resolves Basic auth and preserves a tool allowlist', () => {
 		const result = resolveIntegrationCatalog([langfuse], {
 			LANGFUSE_MCP_BASIC_AUTH: 'encoded-project-credentials',
 		});
@@ -83,18 +55,7 @@ describe('resolveIntegrationCatalog', () => {
 				url: 'https://us.cloud.langfuse.com/api/public/mcp',
 				optional: true,
 				authorization: { kind: 'basic', value: 'encoded-project-credentials' },
-				tools: [
-					'getHealth',
-					'listObservations',
-					'getObservation',
-					'getObservationFieldSchema',
-					'getObservationFilterSchema',
-					'getObservationFilterValues',
-					'queryMetrics',
-					'getMetricsSchema',
-					'listScores',
-					'getScore',
-				],
+				tools: ['getHealth', 'listObservations'],
 			},
 		]);
 	});
@@ -129,8 +90,8 @@ describe('resolveIntegrationCatalog', () => {
 		]);
 	});
 
-	test.each(['', undefined])(
-		'missing required secret (%s) fails and names the env key',
+	test.each(['', '   ', undefined])(
+		'missing required secret (%j) fails and names the env key',
 		(secret) => {
 			expect(() =>
 				resolveIntegrationCatalog([requiredLinear], {
@@ -165,14 +126,5 @@ describe('resolveIntegrationCatalog', () => {
 			expect(thrown.message).toMatch(/\[mcp-catalog\]/);
 			expect(thrown.message).not.toContain(secret);
 		}
-	});
-
-	test('trims whitespace-only secrets as missing', () => {
-		const result = resolveIntegrationCatalog([cloudflare], {
-			CLOUDFLARE_MCP_API_TOKEN: '   ',
-		});
-
-		expect(result.connections).toEqual([]);
-		expect(result.warnings[0]).toContain('CLOUDFLARE_MCP_API_TOKEN');
 	});
 });

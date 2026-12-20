@@ -50,26 +50,6 @@ describe('PreferenceStore', () => {
 		});
 	});
 
-	test('enforces the per-person limit', async () => {
-		const db = await openTestDatabase();
-		const store = createPreferenceStore(db, testClock());
-
-		for (let i = 0; i < PREFERENCE_LIMIT; i++) {
-			const result = await store.add('U_A', `pref ${i}`, 'conv-1');
-
-			expect(result.ok).toBe(true);
-		}
-
-		const overLimitResult = await store.add('U_A', 'one too many', 'conv-1');
-		const otherSubjectResult = await store.add('U_B', 'someone else', 'conv-1');
-
-		expect(overLimitResult).toEqual({
-			ok: false,
-			reason: 'limit',
-		});
-		expect(otherSubjectResult.ok).toBe(true);
-	});
-
 	test('counts Unicode code points toward the content limit', async () => {
 		const db = await openTestDatabase();
 		const store = createPreferenceStore(db, testClock());
@@ -119,10 +99,12 @@ describe('PreferenceStore', () => {
 		);
 
 		const preferences = await store.list('U_A');
+		const otherSubjectResult = await store.add('U_B', 'someone else', 'conv-1');
 
 		expect(results.filter((result) => result.ok)).toHaveLength(PREFERENCE_LIMIT);
 		expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, reason: 'limit' }]);
 		expect(preferences).toHaveLength(PREFERENCE_LIMIT);
+		expect(otherSubjectResult.ok).toBe(true);
 	});
 
 	test('forgotten content can be saved again with a new id', async () => {
@@ -140,18 +122,6 @@ describe('PreferenceStore', () => {
 		expect(second.ok).toBe(true);
 		expect(second).not.toEqual(first);
 		expect(otherSubject.ok).toBe(true);
-		expect(preferences).toHaveLength(1);
-	});
-
-	test('saving the same preference twice returns the existing id', async () => {
-		const db = await openTestDatabase();
-		const store = createPreferenceStore(db, testClock());
-
-		const first = await store.add('U_A', 'Prefers small PRs', 'conv-1');
-		const second = await store.add('U_A', '  Prefers small PRs ', 'conv-2');
-		const preferences = await store.list('U_A');
-
-		expect(second).toEqual(first);
 		expect(preferences).toHaveLength(1);
 	});
 

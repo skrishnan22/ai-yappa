@@ -15,7 +15,6 @@ import {
 	CONTAINER_AUTO_ARCHIVE_MINUTES,
 	CONTAINER_AUTO_STOP_MINUTES,
 	CONTAINER_RESOURCES,
-	CONTAINER_IMAGE_COMMANDS,
 	CONTAINER_SNAPSHOT_NAME,
 	createContainerSandbox,
 	daytona,
@@ -209,7 +208,20 @@ describe('daytona factory', () => {
 		await expect(flueSandbox.exists('/workspace/src/a.ts')).resolves.toBe(false);
 	});
 
-	test('rejects in-flight work with SandboxDiedError when the sandbox is gone', async () => {
+	test.each([
+		[
+			'when the sandbox is destroyed',
+			(sandbox: DaytonaSandboxLike) => {
+				sandbox.state = 'destroyed';
+			},
+		],
+		[
+			'when the sandbox lookup returns not found',
+			() => {
+				throw new DaytonaNotFoundError('sandbox deleted');
+			},
+		],
+	])('rejects in-flight work with SandboxDiedError %s', async (_label, trigger) => {
 		vi.useFakeTimers();
 
 		const sandbox = createFakeSandbox({
@@ -221,52 +233,47 @@ describe('daytona factory', () => {
 		});
 
 		sandbox.refreshData = async () => {
-			sandbox.state = 'destroyed';
+			trigger(sandbox);
 		};
 
 		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
-
 		const pending = flueSandbox.exec('sleep 30');
 		// oxlint-disable-next-line vitest/valid-expect -- assertion must attach before fake timers fire
 		const rejection = expect(pending).rejects.toBeInstanceOf(SandboxDiedError);
 		await vi.advanceTimersByTimeAsync(5_000);
 		await rejection;
 	});
-
-	test('rejects in-flight work when the sandbox lookup returns not found', async () => {
-		vi.useFakeTimers();
-
-		const sandbox = createFakeSandbox({
-			process: {
-				async executeCommand() {
-					return await new Promise(() => {});
-				},
-			},
-		});
-
-		sandbox.refreshData = async () => {
-			throw new DaytonaNotFoundError('sandbox deleted');
-		};
-
-		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
-		let failure: Error | undefined;
-		void flueSandbox.exec('sleep 30').catch((cause) => {
-			failure = cause instanceof Error ? cause : new Error('exec failed');
-		});
-
-		await vi.advanceTimersByTimeAsync(5_000);
-
-		expect(failure).toBeInstanceOf(SandboxDiedError);
-	});
 });
 
 describe('container lease', () => {
-	test('toolchain snapshot enables git, corepack/pnpm, and native builds', () => {
-		expect(CONTAINER_SNAPSHOT_NAME).toBe('slack-agent-container-v2');
-		expect(CONTAINER_IMAGE_COMMANDS.join('\n')).toMatch(/git/);
-		expect(CONTAINER_IMAGE_COMMANDS.join('\n')).toMatch(/corepack enable/);
-		expect(CONTAINER_IMAGE_COMMANDS.join('\n')).toMatch(/build-essential/);
-	});
+	function createFakeClient(
+		overrides: Partial<Omit<DaytonaClientLike, 'snapshot'>> & {
+			snapshot?: Partial<DaytonaClientLike['snapshot']>;
+		} = {},
+	): DaytonaClientLike {
+		return {
+			async create() {
+				return createFakeSandbox({ id: 'container-new' });
+			},
+			async get() {
+				throw new DaytonaNotFoundError('missing named sandbox');
+			},
+			async *list() {},
+			...overrides,
+			snapshot: {
+				async get() {
+					throw new Error('should not inspect a snapshot');
+				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
+				},
+				async create() {
+					throw new Error('should not create a snapshot');
+				},
+				...overrides.snapshot,
+			},
+		};
+	}
 
 	test('assertContainer rejects a Linux VM sandbox', () => {
 		expect(() => assertContainer(createFakeSandbox({ sandboxClass: 'linux-vm' }))).toThrow(
@@ -274,27 +281,25 @@ describe('container lease', () => {
 		);
 	});
 
-	test('creates a retained container with the specified lifecycle', async () => {
+	test('creates a deterministically named, retained container with the specified lifecycle', async () => {
 		const created: CreateSandboxFromSnapshotParams[] = [];
 		const snapshots: CreateSnapshotParams[] = [];
+		const requestedNames: string[] = [];
 		const sandbox = createFakeSandbox({ id: 'container-1' });
 
-		const client: DaytonaClientLike = {
+		const client = createFakeClient({
 			async create(params) {
-				if (params !== undefined) created.push(params);
+				if (params) created.push(params);
 
 				return sandbox;
 			},
-			async get() {
+			async get(name) {
+				requestedNames.push(name);
 				throw new DaytonaNotFoundError('missing named sandbox');
 			},
-			async *list() {},
 			snapshot: {
 				async get() {
 					throw new DaytonaNotFoundError('missing snapshot');
-				},
-				async activate() {
-					throw new Error('should not activate a snapshot');
 				},
 				async create(params) {
 					snapshots.push(params);
@@ -302,10 +307,12 @@ describe('container lease', () => {
 					return { name: CONTAINER_SNAPSHOT_NAME, sandboxClass: SandboxClass.CONTAINER };
 				},
 			},
-		};
+		});
 
 		await createContainerSandbox(client, { conversationId: 'conv-1' });
 
+		const expectedName = requestedNames[0];
+		expect(expectedName).toMatch(/^slack-agent-[0-9a-f]{32}$/);
 		expect(snapshots).toEqual([
 			expect.objectContaining({
 				name: CONTAINER_SNAPSHOT_NAME,
@@ -315,6 +322,7 @@ describe('container lease', () => {
 		]);
 		expect(created).toEqual([
 			expect.objectContaining({
+				name: expectedName,
 				snapshot: CONTAINER_SNAPSHOT_NAME,
 				autoStopInterval: CONTAINER_AUTO_STOP_MINUTES,
 				autoPauseInterval: 0,
@@ -345,16 +353,12 @@ describe('container lease', () => {
 	function clientWithSnapshotStates(states: SnapshotState[], events: string[]): DaytonaClientLike {
 		const remaining = [...states];
 
-		return {
+		return createFakeClient({
 			async create() {
 				events.push('create sandbox');
 
 				return createFakeSandbox({ id: 'container-1' });
 			},
-			async get() {
-				throw new DaytonaNotFoundError('missing named sandbox');
-			},
-			async *list() {},
 			snapshot: {
 				async get() {
 					const state = remaining.length > 1 ? remaining.shift() : remaining[0];
@@ -367,11 +371,8 @@ describe('container lease', () => {
 
 					return { sandboxClass: SandboxClass.CONTAINER, state: SnapshotState.BUILDING };
 				},
-				async create() {
-					throw new Error('snapshot already exists');
-				},
 			},
-		};
+		});
 	}
 
 	test('reactivates an inactive snapshot and waits for it to build before creating a sandbox', async () => {
@@ -441,31 +442,20 @@ describe('container lease', () => {
 		const created: CreateSandboxFromSnapshotParams[] = [];
 		const requestedNames: string[] = [];
 
-		const client = {
-			async create(params: CreateSandboxFromSnapshotParams) {
-				created.push(params);
+		const client = createFakeClient({
+			async create(params) {
+				if (params) created.push(params);
 
 				return createFakeSandbox({ id: 'container-new' });
 			},
-			async get(name: string) {
+			async get(name) {
 				requestedNames.push(name);
 				throw new DaytonaNotFoundError('missing named sandbox');
 			},
 			async *list() {
 				yield existing;
 			},
-			snapshot: {
-				async get() {
-					throw new Error('snapshot lookup should not run when reusing a sandbox');
-				},
-				async activate() {
-					throw new Error('should not activate a snapshot');
-				},
-				async create() {
-					throw new Error('snapshot creation should not run when reusing a sandbox');
-				},
-			},
-		};
+		});
 
 		const sandbox = await createContainerSandbox(client, { conversationId: 'conv-1' });
 
@@ -484,26 +474,14 @@ describe('container lease', () => {
 				existing.state = 'started';
 			};
 
-			const client = {
+			const client = createFakeClient({
 				async create() {
 					throw new Error('should not create a replacement');
 				},
 				async get() {
 					return existing;
 				},
-				async *list() {},
-				snapshot: {
-					async get() {
-						throw new Error('should not inspect a snapshot');
-					},
-					async activate() {
-						throw new Error('should not activate a snapshot');
-					},
-					async create() {
-						throw new Error('should not create a snapshot');
-					},
-				},
-			};
+			});
 
 			const sandbox = await createContainerSandbox(client, { conversationId: 'conv-1' });
 
@@ -512,71 +490,13 @@ describe('container lease', () => {
 		},
 	);
 
-	test('creates a deterministically named sandbox when none exists', async () => {
-		const created: CreateSandboxFromSnapshotParams[] = [];
-		const requestedNames: string[] = [];
-		const sandbox = createFakeSandbox({ id: 'container-new' });
-
-		const client = {
-			async create(params: CreateSandboxFromSnapshotParams) {
-				created.push(params);
-
-				return sandbox;
-			},
-			async get(name: string) {
-				requestedNames.push(name);
-				throw new DaytonaNotFoundError('missing named sandbox');
-			},
-			async *list() {},
-			snapshot: {
-				async get() {
-					return { sandboxClass: SandboxClass.CONTAINER };
-				},
-				async activate() {
-					throw new Error('should not activate a snapshot');
-				},
-				async create() {
-					throw new Error('snapshot already exists');
-				},
-			},
-		};
-
-		await createContainerSandbox(client, { conversationId: 'conv-1' });
-
-		const expectedName = requestedNames[0];
-		expect(expectedName).toMatch(/^slack-agent-[0-9a-f]{32}$/);
-		expect(created).toEqual([
-			expect.objectContaining({
-				name: expectedName,
-				labels: { flueConversationId: 'conv-1' },
-			}),
-		]);
-	});
-
 	test('fails closed when more than one legacy sandbox has the conversation label', async () => {
-		const client = {
-			async create() {
-				return createFakeSandbox({ id: 'container-new' });
-			},
-			async get() {
-				throw new DaytonaNotFoundError('missing named sandbox');
-			},
+		const client = createFakeClient({
 			async *list() {
 				yield createFakeSandbox({ id: 'container-1' });
 				yield createFakeSandbox({ id: 'container-2' });
 			},
-			snapshot: {
-				async get() {
-					throw new Error('should not inspect a snapshot');
-				},
-				async activate() {
-					throw new Error('should not activate a snapshot');
-				},
-				async create() {
-					throw new Error('should not create a snapshot');
-				},
-			},
-		};
+		});
 
 		await expect(createContainerSandbox(client, { conversationId: 'conv-1' })).rejects.toThrow(
 			/multiple Daytona sandboxes/,

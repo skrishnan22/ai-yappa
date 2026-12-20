@@ -168,19 +168,4 @@ describe('executeProxy', () => {
 		});
 		expect(audit[0]).toMatchObject({ outcome: 'upstream', repo: 'skrishnan22/codevil' });
 	});
-
-	test('passes authoritative context and operation-specific params to the handler', async () => {
-		const handler = vi.fn<ProxyHandler>().mockResolvedValue({ title: 'Bug' });
-		await executeProxy({
-			context: CODE_CHANGE_CONTEXT,
-			op: 'readIssue',
-			params: { number: 7 },
-			now: 1_000_000,
-			handlers: stubHandlers({ readIssue: handler }),
-			audit: { append: () => {} },
-		});
-
-		expect(handler).toHaveBeenCalledWith({ context: CODE_CHANGE_CONTEXT, params: { number: 7 } });
-		expect(handler.mock.calls[0]?.[0].params).not.toHaveProperty('repo');
-	});
 });

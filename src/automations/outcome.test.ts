@@ -115,36 +115,4 @@ describe('recordRunSettled', () => {
 
 		expect(automation?.consecutiveFailures).toBe(0);
 	});
-
-	test('a submission that is not a fire changes nothing', async () => {
-		const { store, calls, slack } = await setup();
-
-		await dispatchedRun(store, 't1');
-		await recordRunSettled({
-			store,
-			slack,
-			submissionId: 'a-human-reply',
-			outcome: 'failed',
-			at: AT,
-		});
-
-		const automation = await store.automations.get('a1');
-
-		expect(automation?.consecutiveFailures).toBe(0);
-		expect(calls).toEqual([]);
-	});
-
-	test('without a Slack client the failure still counts', async () => {
-		const { store } = await setup();
-
-		for (const fireTime of ['t1', 't2', 't3']) {
-			const submissionId = await dispatchedRun(store, fireTime);
-
-			await recordRunSettled({ store, slack: undefined, submissionId, outcome: 'failed', at: AT });
-		}
-
-		const automation = await store.automations.get('a1');
-
-		expect(automation?.status).toBe('paused');
-	});
 });

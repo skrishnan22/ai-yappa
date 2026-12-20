@@ -257,25 +257,7 @@ describe('decideModal', () => {
 		expect(input(view, 'reasoning').optional).toBe(true);
 	});
 
-	it('truncates long option labels to 75 characters', () => {
-		const view = decideModal(
-			card(
-				revision({
-					choices: [
-						{ id: 'a', label: 'x'.repeat(200) },
-						{ id: 'b', label: 'short' },
-					],
-				}),
-			),
-		);
-
-		const options = v.parse(optionsSchema, input(view, 'choice').element.options);
-
-		expect(options[0]?.text.text.length).toBeLessThanOrEqual(75);
-		expect(options[0]?.text.text.endsWith('…')).toBe(true);
-	});
-
-	it('letters options as on the card, so labels with a long shared prefix stay distinct', () => {
+	it('letters and truncates long option labels to 75 characters so shared prefixes stay distinct', () => {
 		const prefix = 'x'.repeat(100);
 
 		const view = decideModal(
@@ -293,6 +275,8 @@ describe('decideModal', () => {
 
 		expect(first?.text.text.startsWith('A) ')).toBe(true);
 		expect(second?.text.text.startsWith('B) ')).toBe(true);
+		expect(first?.text.text.length).toBeLessThanOrEqual(75);
+		expect(first?.text.text.endsWith('…')).toBe(true);
 	});
 });
 
@@ -319,8 +303,8 @@ describe('parseDecideSubmission', () => {
 		};
 	}
 
-	it('accepts a choice alone', () => {
-		expect(parseDecideSubmission(view({ choice: 'pg' }))).toEqual({
+	it('accepts a choice alone and treats blank reasoning as absent', () => {
+		expect(parseDecideSubmission(view({ choice: 'pg', reasoning: '   ' }))).toEqual({
 			ok: true,
 			submission: {
 				cardId: 'card-1',
@@ -364,12 +348,6 @@ describe('parseDecideSubmission', () => {
 			ok: false,
 			errors: { reasoning: expect.any(String) },
 		});
-	});
-
-	it('treats blank reasoning as absent', () => {
-		const result = parseDecideSubmission(view({ choice: 'pg', reasoning: '   ' }));
-
-		expect(result).toMatchObject({ ok: true, submission: { reasoning: undefined } });
 	});
 });
 
