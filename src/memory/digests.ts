@@ -172,12 +172,14 @@ export function createDigestStore(db: D1Database): DigestStore {
 		},
 
 		async deleteOlderThan(cutoff) {
-			const { meta } = await db
-				.prepare('DELETE FROM conversation_digests WHERE created_at < ?1')
+			// Count deleted digests via RETURNING rather than meta.changes: D1 reports
+			// total changes including the FTS5 AFTER DELETE trigger's shadow-table writes.
+			const { results } = await db
+				.prepare('DELETE FROM conversation_digests WHERE created_at < ?1 RETURNING id')
 				.bind(cutoff.toISOString())
-				.run();
+				.all();
 
-			return meta.changes;
+			return results.length;
 		},
 	};
 }

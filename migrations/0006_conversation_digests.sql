@@ -1,4 +1,4 @@
--- migrations/0002_conversation_digests.sql
+-- migrations/0006_conversation_digests.sql
 -- Conversation Digests: one row per answered Flue response. Deterministic
 -- fields only; no tool output, diffs, or model reasoning.
 CREATE TABLE conversation_digests (

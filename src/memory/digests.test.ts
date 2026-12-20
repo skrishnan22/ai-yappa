@@ -5,7 +5,7 @@ import {
 	FTS_QUERY_MAX_WORDS,
 	type ConversationDigest,
 } from './digests.ts';
-import { openMigratedSqlite } from './testing/sqlite-d1.ts';
+import { openTestDatabase } from '../testing/d1.ts';
 
 function digest(overrides: Partial<ConversationDigest>): ConversationDigest {
 	return {
@@ -55,7 +55,8 @@ describe('ftsQuery', () => {
 
 describe('DigestStore', () => {
 	test('specific names exclude partial matches before the result limit', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(
 			digest({ id: 'checkout', conversationId: 'checkout', requests: 'checkout', replies: '' }),
@@ -71,7 +72,8 @@ describe('DigestStore', () => {
 	});
 
 	test('search finds public digests and the current private channel only', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(digest({ id: 'a', conversationId: 'a', channelId: 'C_PUBLIC' }));
 		await store.upsert(
@@ -92,7 +94,8 @@ describe('DigestStore', () => {
 	});
 
 	test('search tolerates operator-laden input', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(digest({}));
 
@@ -102,7 +105,8 @@ describe('DigestStore', () => {
 	});
 
 	test('filters inaccessible hits before LIMIT and refreshes visibility on upsert', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(
 			digest({ id: 'hidden', conversationId: 'hidden', requests: 'mango', replies: '' }),
@@ -129,7 +133,8 @@ describe('DigestStore', () => {
 	});
 
 	test('upsert is idempotent and keeps the index in sync', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(digest({ replies: 'first reply mentions pineapple' }));
 		await store.upsert(digest({ replies: 'second reply mentions mango' }));
@@ -144,7 +149,8 @@ describe('DigestStore', () => {
 	});
 
 	test('forConversation applies the same channel filter and orders by time', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(
 			digest({
@@ -177,7 +183,8 @@ describe('DigestStore', () => {
 	});
 
 	test('invokerUserIds round-trips as a JSON array, including empty', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(digest({ id: 'empty', conversationId: 'empty', invokerUserIds: [] }));
 		await store.upsert(
@@ -192,7 +199,8 @@ describe('DigestStore', () => {
 	});
 
 	test('deleteOlderThan removes old rows and their index entries', async () => {
-		const store = createDigestStore(openMigratedSqlite());
+		const db = await openTestDatabase();
+		const store = createDigestStore(db);
 
 		await store.upsert(digest({ id: 'old', createdAt: '2026-01-01T00:00:00.000Z' }));
 		await store.upsert(
