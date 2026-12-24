@@ -29,3 +29,4 @@
 | 0024 The GitHub App installation is the access boundary | Holds. A mention in any channel or a DM starts a conversation; one repository per conversation, attached via `attach_repo` and checked against the installation; `channelRepos` is a default repo |
 | 0025 Browser-rendered visuals and browsing | Holds for decisions 1–9, except the Excalidraw kind (not built yet). Decision 10 (interactive browsing) is not built. Diagrams and dashboards render in Cloudflare Browser Run and reach Slack as owner-uploaded PNGs; `browse_page` is read-only Quick Actions |
 | 0026 Push checkpoints from the Worker | Holds. The sandbox builds a pack; the Worker pushes it over smart HTTP. Supersedes ADR 0016's sandbox push |
+| 0027 Operator-only integrations | Holds. MCP servers that can read other conversations' data are for `operatorIds` only, checked at mount and on every call. Amends ADR 0017 |

@@ -24,13 +24,19 @@ const langfuse: CatalogEntry = {
 	optional: true,
 };
 
+const OPERATOR = { operator: true };
+
 describe('resolveIntegrationCatalog', () => {
 	test('resolves a present secret to static name, URL, optional policy, and Bearer auth', () => {
 		const token = 'cf-token-value-for-test';
 
-		const result = resolveIntegrationCatalog([cloudflare], {
-			CLOUDFLARE_MCP_API_TOKEN: token,
-		});
+		const result = resolveIntegrationCatalog(
+			[cloudflare],
+			{
+				CLOUDFLARE_MCP_API_TOKEN: token,
+			},
+			OPERATOR,
+		);
 
 		expect(result.warnings).toEqual([]);
 		expect(result.connections).toEqual([
@@ -44,9 +50,13 @@ describe('resolveIntegrationCatalog', () => {
 	});
 
 	test('resolves Basic auth and preserves a tool allowlist', () => {
-		const result = resolveIntegrationCatalog([langfuse], {
-			LANGFUSE_MCP_BASIC_AUTH: 'encoded-project-credentials',
-		});
+		const result = resolveIntegrationCatalog(
+			[langfuse],
+			{
+				LANGFUSE_MCP_BASIC_AUTH: 'encoded-project-credentials',
+			},
+			OPERATOR,
+		);
 
 		expect(result.warnings).toEqual([]);
 		expect(result.connections).toEqual([
@@ -60,6 +70,17 @@ describe('resolveIntegrationCatalog', () => {
 		]);
 	});
 
+	test('mounts only member rows for a request no operator sent', () => {
+		const result = resolveIntegrationCatalog(
+			[langfuse, { ...requiredLinear, audience: 'members' }],
+			{ LANGFUSE_MCP_BASIC_AUTH: 'x', LINEAR_API_KEY: 'lin-ok' },
+			{ operator: false },
+		);
+
+		expect(result.connections.map((connection) => connection.name)).toEqual(['linear']);
+		expect(result.warnings).toEqual([]);
+	});
+
 	test('defaults omitted optional to true', () => {
 		const entry: CatalogEntry = {
 			name: 'notion',
@@ -67,15 +88,19 @@ describe('resolveIntegrationCatalog', () => {
 			authEnv: 'NOTION_TOKEN',
 		};
 
-		const result = resolveIntegrationCatalog([entry], { NOTION_TOKEN: 'n-secret' });
+		const result = resolveIntegrationCatalog([entry], { NOTION_TOKEN: 'n-secret' }, OPERATOR);
 		expect(result.connections[0]?.optional).toBe(true);
 	});
 
 	test('missing optional secret omits only that connection and emits a credential-free warning', () => {
-		const result = resolveIntegrationCatalog([cloudflare, requiredLinear], {
-			LINEAR_API_KEY: 'lin-ok',
-			// CLOUDFLARE_MCP_API_TOKEN intentionally absent
-		});
+		const result = resolveIntegrationCatalog(
+			[cloudflare, requiredLinear],
+			{
+				LINEAR_API_KEY: 'lin-ok',
+				// CLOUDFLARE_MCP_API_TOKEN intentionally absent
+			},
+			OPERATOR,
+		);
 
 		expect(result.connections).toEqual([
 			{
@@ -94,9 +119,13 @@ describe('resolveIntegrationCatalog', () => {
 		'missing required secret (%j) fails and names the env key',
 		(secret) => {
 			expect(() =>
-				resolveIntegrationCatalog([requiredLinear], {
-					LINEAR_API_KEY: secret,
-				}),
+				resolveIntegrationCatalog(
+					[requiredLinear],
+					{
+						LINEAR_API_KEY: secret,
+					},
+					OPERATOR,
+				),
 			).toThrow('[mcp-catalog] required MCP "linear" missing secret LINEAR_API_KEY');
 		},
 	);
@@ -115,7 +144,7 @@ describe('resolveIntegrationCatalog', () => {
 			let thrown: unknown;
 
 			try {
-				resolveIntegrationCatalog([entry], { T: secret });
+				resolveIntegrationCatalog([entry], { T: secret }, OPERATOR);
 			} catch (error) {
 				thrown = error;
 			}

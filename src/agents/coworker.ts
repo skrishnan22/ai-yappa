@@ -47,6 +47,7 @@ import { attachRepoTool } from './attach-repo.ts';
 import { githubTools } from './github-tools.ts';
 import { acceptsImages, coworkerModel, modelChoiceSchema } from './model-choice.ts';
 import { deliveredModelRoute } from './model-route.ts';
+import { createOperatorGate, trackOperatorTurn } from './operator-access.ts';
 import { PLANNING_REPLY_TOOLS, planningTools } from './planning-tools.ts';
 import { webSearchTools } from './web-search-tools.ts';
 
@@ -57,6 +58,8 @@ observe((event, context) => {
 });
 
 instrument(createPlanningStartup());
+
+instrument(createOperatorGate());
 
 const installationRepos = {
 	find: (repo: string) => findInstallationRepository(repo),
@@ -237,7 +240,9 @@ export function Coworker(props: { id: string }) {
 
 	// Resolve MCP catalog at render (not module init). Secrets stay out of
 	// loadAgentEnv so optional integrations are not boot requirements.
-	const mcp = resolveIntegrationCatalog(INTEGRATION_CATALOG, process.env);
+	const mcp = resolveIntegrationCatalog(INTEGRATION_CATALOG, process.env, {
+		operator: trackOperatorTurn(props.id, delivery),
+	});
 
 	for (const warning of mcp.warnings) {
 		console.warn(warning);

@@ -8,6 +8,10 @@ export type ChannelConfig = {
 // nobody may connect.
 export const codexAdminIds = new Set<string>(['U0BGR738WMC', 'U07DF242XU6']);
 
+// Slack users whose requests may use integrations that read data from every
+// conversation, such as Langfuse traces (ADR 0027). Empty means nobody.
+export const operatorIds: ReadonlySet<string> = codexAdminIds;
+
 // Models a user may pick with `$model:<alias>` when starting a thread
 // (docs/superpowers/specs/2026-09-27-per-conversation-model-choice-design.md).
 // Keep aliases more than two edits apart: typo correction depends on it.
@@ -30,6 +34,12 @@ export function isCodexAdmin(userId: string | undefined): boolean {
 	if (!userId) return false;
 
 	return codexAdminIds.has(userId);
+}
+
+export function isOperator(userId: string | undefined): boolean {
+	if (!userId) return false;
+
+	return operatorIds.has(userId);
 }
 
 export function repoForChannel(channelId: string): string | undefined {
