@@ -36,7 +36,7 @@ const rpcSchema = v.looseObject({
 
 // Flue drops a server that lacks any allowlisted tool, so advertise them all.
 const langfuseTools =
-	INTEGRATION_CATALOG.find((entry) => entry.name === 'langfuse')?.tools?.map((name) => ({
+	INTEGRATION_CATALOG.find((entry) => entry.name === 'langfuse')?.tools.map((name) => ({
 		name,
 		inputSchema: { type: 'object', properties: {} },
 	})) ?? [];
