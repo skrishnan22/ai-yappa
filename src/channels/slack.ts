@@ -2,12 +2,7 @@
 import { dispatch, getAgentInstance } from '@flue/runtime';
 import { WebClient } from '@slack/web-api';
 import type { Context, ExecutionContext } from 'hono';
-import {
-	createSlackChannel,
-	type SlackChannel,
-	type SlackEventCallbackPayload,
-	type SlackThreadRef,
-} from '@flue/slack';
+import { createSlackChannel, type SlackChannel, type SlackThreadRef } from '@flue/slack';
 import { Coworker } from '../agents/coworker.ts';
 import type { ModelRoute } from '../agents/model-route.ts';
 import { repoForChannel } from '../config.ts';
@@ -19,7 +14,7 @@ import {
 	decideAdmit,
 	decideInvocation,
 	isAddressed,
-	isExternalSender,
+	isExternalMessage,
 	isTimeoutRetry,
 	mentionsAuthorizedBot,
 } from './admit.ts';
@@ -42,22 +37,6 @@ export type SlackRuntime = ConversationRuntime & {
 
 const defaultSlackRuntime: SlackRuntime = { dispatch, getAgentInstance };
 
-// The sender's organization. In a Slack Connect channel only `user_team`
-// counts, so a missing field fails closed; elsewhere every sender is a member
-// and plain messages may carry only `team` (`@slack/types` omits `user_team`).
-function isExternalEvent(
-	payload: SlackEventCallbackPayload,
-	event: { team?: string; user_team?: string },
-): boolean {
-	const sharedExternally = payload.is_ext_shared_channel === true;
-
-	return isExternalSender({
-		senderTeam: sharedExternally ? event.user_team : (event.user_team ?? event.team),
-		workspaceTeam: payload.team_id,
-		sharedExternally,
-	});
-}
-
 async function conversationExistsInThread(runtime: SlackRuntime, id: string): Promise<boolean> {
 	const existing = await runtime.getAgentInstance(Coworker, id);
 
@@ -65,17 +44,27 @@ async function conversationExistsInThread(runtime: SlackRuntime, id: string): Pr
 }
 
 // Thread history is context for the agent, not a dispatch requirement.
-async function dispatchAttributes(
-	slack: SlackBotClient,
-	thread: SlackThreadRef,
-	eventId: string,
-	userId: string | undefined,
-	modelRoute: ModelRoute,
-): Promise<SignalAttributes & { modelRoute: ModelRoute }> {
+async function dispatchAttributes({
+	slack,
+	thread,
+	sharedExternally,
+	eventId,
+	userId,
+	modelRoute,
+}: {
+	slack: SlackBotClient;
+	thread: SlackThreadRef;
+	sharedExternally: boolean | undefined;
+	eventId: string;
+	userId: string | undefined;
+	modelRoute: ModelRoute;
+}): Promise<SignalAttributes & { modelRoute: ModelRoute }> {
 	let threadContext: string | undefined;
 
 	try {
-		threadContext = await loadThreadContext(slack, thread);
+		threadContext = await loadThreadContext(slack, thread, (message) =>
+			isExternalMessage({ message, workspaceTeam: thread.teamId, sharedExternally }),
+		);
 	} catch {
 		// Dispatch without it.
 	}
@@ -116,13 +105,15 @@ async function continuePlanning({
 		const thread = channel.parseInstanceId(conversationId);
 		const modelRoute = await modelRouteForDispatch(codexAuth);
 
-		const attributes = await dispatchAttributes(
-			planningSlackClient(env.SLACK_BOT_TOKEN),
+		const attributes = await dispatchAttributes({
+			slack: planningSlackClient(env.SLACK_BOT_TOKEN),
 			thread,
+			// Slack does not say in an interaction whether the channel is shared.
+			sharedExternally: undefined,
 			eventId,
 			userId,
 			modelRoute,
-		);
+		});
 
 		await runtime.dispatch(Coworker, {
 			id: conversationId,
@@ -182,6 +173,8 @@ export function createSlackChannelForEnv(
 
 		async events({ c, payload }) {
 			if (payload.type !== 'event_callback') return;
+			const workspaceTeam = payload.team_id;
+			const sharedExternally = payload.is_ext_shared_channel === true;
 			const timeoutRetry = isTimeoutRetry(c.req.raw.headers);
 
 			switch (payload.event.type) {
@@ -199,7 +192,8 @@ export function createSlackChannelForEnv(
 							threadTs: event.thread_ts ?? event.ts,
 						},
 						userId: event.user,
-						external: isExternalEvent(payload, event),
+						external: isExternalMessage({ message: event, workspaceTeam, sharedExternally }),
+						sharedExternally,
 						eventId: payload.event_id,
 						text: event.text,
 						signalType: 'slack.app_mention',
@@ -235,7 +229,8 @@ export function createSlackChannelForEnv(
 							threadTs: event.thread_ts ?? event.ts,
 						},
 						userId: event.user,
-						external: isExternalEvent(payload, event),
+						external: isExternalMessage({ message: event, workspaceTeam, sharedExternally }),
+						sharedExternally,
 						eventId: payload.event_id,
 						text: event.text ?? '',
 						signalType: direct ? 'slack.direct_message' : 'slack.message',
@@ -263,6 +258,7 @@ async function admitThread({
 	thread,
 	userId,
 	external,
+	sharedExternally,
 	eventId,
 	text,
 	signalType,
@@ -276,6 +272,7 @@ async function admitThread({
 	thread: SlackThreadRef;
 	userId: string | undefined;
 	external: boolean;
+	sharedExternally: boolean;
 	eventId: string;
 	text: string;
 	signalType: SlackSignal;
@@ -363,13 +360,14 @@ async function admitThread({
 				return;
 			}
 
-			const attributes = await dispatchAttributes(
-				getSlackClient(env.SLACK_BOT_TOKEN),
+			const attributes = await dispatchAttributes({
+				slack: getSlackClient(env.SLACK_BOT_TOKEN),
 				thread,
+				sharedExternally,
 				eventId,
 				userId,
 				modelRoute,
-			);
+			});
 
 			try {
 				const receipt = await startConversation({

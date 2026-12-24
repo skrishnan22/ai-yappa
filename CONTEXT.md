@@ -70,7 +70,7 @@ A persistent, thread-visible Slack Block Kit message owned one-to-one by a Submi
 _Avoid_: Ephemeral card, trace, console output
 
 **Thread Context**:
-The complete Slack thread supplied as context for an Agent Invocation, including messages that did not mention Slack Agent. Only the Agent Invocation is treated as the request to act.
+The Slack thread supplied as context for an Agent Invocation, including messages that did not mention Slack Agent. Text from people in other organizations is left out. Only the Agent Invocation is treated as the request to act.
 _Avoid_: Prompt, conversation history
 
 **Invocation Snapshot**:

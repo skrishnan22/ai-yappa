@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
 	decideAdmit,
 	decideInvocation,
+	isExternalMessage,
 	isExternalSender,
 	isTimeoutRetry,
 	mentionsAuthorizedBot,
@@ -240,5 +241,17 @@ describe('mentionsAuthorizedBot', () => {
 
 	test('does not suppress human mentions when Slack omits authorizations', () => {
 		expect(mentionsAuthorizedBot('hello <@U_HUMAN>', undefined)).toBe(false);
+	});
+});
+
+describe('isExternalMessage when it is unknown whether the channel is shared', () => {
+	test.each([
+		{ message: { team: 'T_HOME' }, external: false },
+		{ message: { team: 'T_HOME', user_team: 'T_OTHER' }, external: true },
+		{ message: {}, external: true },
+	])('$message is external: $external', ({ message, external }) => {
+		expect(
+			isExternalMessage({ message, workspaceTeam: 'T_HOME', sharedExternally: undefined }),
+		).toBe(external);
 	});
 });
