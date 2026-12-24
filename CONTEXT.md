@@ -142,7 +142,7 @@ The opaque provider session identity stored on an Agent Conversation and reused 
 _Avoid_: Slack thread ID, conversation ID, permanent sandbox
 
 **Credential Proxy**:
-A trusted in-process integration boundary that authorizes named operations from conversation-owned context and acts with the GitHub App credential. Worker-side read and trusted-write tokens never enter a Sandbox. The bounded exception is checkpoint push: one fresh, repository-scoped `contents:write` token enters one Sandbox process, is confirmed against the remote ref, and is immediately revoked. It does not front remote MCP servers.
+A trusted in-process integration boundary that authorizes named operations from conversation-owned context and acts with the GitHub App credential. Its tokens never enter a Sandbox. For a checkpoint, the Sandbox supplies a pack of commits and the proxy pushes it (ADR 0026). It does not front remote MCP servers.
 _Avoid_: Open proxy, credential vending service, universal API gateway, Integration Catalog
 
 **Integration Catalog**:
