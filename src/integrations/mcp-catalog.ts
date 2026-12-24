@@ -31,6 +31,11 @@ const catalogEntrySchema = v.object({
 	authEnv: nonEmpty,
 	authScheme: v.optional(v.picklist(['bearer', 'basic']), 'bearer'),
 	tools: v.optional(v.array(nonEmpty)),
+	/**
+	 * Who may use the server. `operators` (the default) is required for any
+	 * server that can read data from other conversations (ADR 0027).
+	 */
+	audience: v.optional(v.picklist(['operators', 'members']), 'operators'),
 	/** Defaults to true when omitted. */
 	optional: v.optional(v.boolean(), true),
 });
@@ -88,6 +93,11 @@ export type ResolveCatalogResult = {
 	warnings: string[];
 };
 
+/** Servers only a deployment operator's request may use. */
+export function operatorServers(catalog: readonly CatalogEntry[]): string[] {
+	return catalog.flatMap((entry) => (entry.audience === 'members' ? [] : [entry.name]));
+}
+
 export type EnvMap = {
 	readonly [key: string]: string | undefined;
 };
@@ -111,12 +121,14 @@ function validateEntry(entry: CatalogEntry, index: number): ValidatedEntry {
 }
 
 /**
- * Resolve catalog rows against an injected environment map.
+ * Resolve catalog rows against an injected environment map, leaving out
+ * operator-only rows unless `operator` is true.
  * Returns only resolved MCP definitions; never returns or logs secret values.
  */
 export function resolveIntegrationCatalog(
 	catalog: readonly CatalogEntry[],
 	env: EnvMap,
+	{ operator }: { operator: boolean },
 ): ResolveCatalogResult {
 	const connections: ResolvedMcpDefinition[] = [];
 	const warnings: string[] = [];
@@ -129,6 +141,8 @@ export function resolveIntegrationCatalog(
 		}
 
 		const entry = validateEntry(rawEntry, i);
+
+		if (entry.audience === 'operators' && !operator) continue;
 		const raw = env[entry.authEnv];
 		const secret = v.is(v.string(), raw) ? raw.trim() : '';
 
