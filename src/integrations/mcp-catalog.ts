@@ -2,7 +2,7 @@
  * Deploy-time Integration Catalog + credential resolution for open MCP mounts.
  *
  * Catalog rows are static and reviewed. Neither the model nor Slack input may
- * choose a server URL, secret name, headers, or optional policy. Secrets stay
+ * choose a server URL, secret name, headers, tools, or optional policy. Secrets stay
  * outside the fixed boot schema so an optional integration is not an
  * application-wide requirement (ADR 0017).
  */
@@ -30,7 +30,12 @@ const catalogEntrySchema = v.object({
 	url: httpUrl,
 	authEnv: nonEmpty,
 	authScheme: v.optional(v.picklist(['bearer', 'basic']), 'bearer'),
-	tools: v.optional(v.array(nonEmpty)),
+	/**
+	 * The server tools to mount; the rest stay hidden from the model. Leave out
+	 * tools that write. A name the server does not offer disables the whole
+	 * server, so list only tools the credential is sure to have.
+	 */
+	tools: v.pipe(v.array(nonEmpty), v.minLength(1)),
 	/**
 	 * Who may use the server. `operators` (the default) is required for any
 	 * server that can read data from other conversations (ADR 0027).
@@ -50,12 +55,30 @@ export const INTEGRATION_CATALOG: readonly CatalogEntry[] = [
 		name: 'cloudflare',
 		url: 'https://mcp.cloudflare.com/mcp',
 		authEnv: 'CLOUDFLARE_MCP_API_TOKEN',
+		// Not `execute`: it runs any API call, writes included, and has no
+		// read-only mode.
+		tools: ['search', 'docs'],
 		optional: true,
 	},
 	{
 		name: 'honeycomb',
 		url: 'https://mcp.honeycomb.io/mcp',
 		authEnv: 'HONEYCOMB_MCP_API_TOKEN',
+		// Read tools that need no scope beyond the ones every connection gets.
+		tools: [
+			'get_workspace_context',
+			'get_environment',
+			'get_dataset',
+			'get_dataset_columns',
+			'find_columns',
+			'find_queries',
+			'run_query',
+			'get_query_results',
+			'run_bubbleup',
+			'get_trace',
+			'list_spans',
+			'get_span_details',
+		],
 		optional: true,
 	},
 	{
@@ -83,7 +106,7 @@ export type ResolvedMcpDefinition = {
 	name: string;
 	url: string;
 	optional: boolean;
-	tools?: string[];
+	tools: string[];
 	authorization: { kind: 'bearer'; value: string } | { kind: 'basic'; value: string };
 };
 
@@ -157,16 +180,13 @@ export function resolveIntegrationCatalog(
 			throw new Error(`[mcp-catalog] required MCP "${entry.name}" missing secret ${entry.authEnv}`);
 		}
 
-		const connection: ResolvedMcpDefinition = {
+		connections.push({
 			name: entry.name,
 			url: entry.url,
 			optional: entry.optional,
+			tools: entry.tools,
 			authorization: { kind: entry.authScheme, value: secret },
-		};
-
-		if (entry.tools) connection.tools = entry.tools;
-
-		connections.push(connection);
+		});
 	}
 
 	return { connections, warnings };

@@ -1,10 +1,15 @@
 import { describe, expect, test } from 'vitest';
-import { resolveIntegrationCatalog, type CatalogEntry } from './mcp-catalog.ts';
+import {
+	INTEGRATION_CATALOG,
+	resolveIntegrationCatalog,
+	type CatalogEntry,
+} from './mcp-catalog.ts';
 
 const cloudflare: CatalogEntry = {
 	name: 'cloudflare',
 	url: 'https://mcp.cloudflare.com/mcp',
 	authEnv: 'CLOUDFLARE_MCP_API_TOKEN',
+	tools: ['docs'],
 	optional: true,
 };
 
@@ -12,6 +17,7 @@ const requiredLinear: CatalogEntry = {
 	name: 'linear',
 	url: 'https://mcp.linear.app/mcp',
 	authEnv: 'LINEAR_API_KEY',
+	tools: ['list_issues'],
 	optional: false,
 };
 
@@ -44,6 +50,7 @@ describe('resolveIntegrationCatalog', () => {
 				name: 'cloudflare',
 				url: 'https://mcp.cloudflare.com/mcp',
 				optional: true,
+				tools: ['docs'],
 				authorization: { kind: 'bearer', value: token },
 			},
 		]);
@@ -86,6 +93,7 @@ describe('resolveIntegrationCatalog', () => {
 			name: 'notion',
 			url: 'https://mcp.notion.com/mcp',
 			authEnv: 'NOTION_TOKEN',
+			tools: ['search'],
 		};
 
 		const result = resolveIntegrationCatalog([entry], { NOTION_TOKEN: 'n-secret' }, OPERATOR);
@@ -107,6 +115,7 @@ describe('resolveIntegrationCatalog', () => {
 				name: 'linear',
 				url: 'https://mcp.linear.app/mcp',
 				optional: false,
+				tools: ['list_issues'],
 				authorization: { kind: 'bearer', value: 'lin-ok' },
 			},
 		]);
@@ -134,10 +143,11 @@ describe('resolveIntegrationCatalog', () => {
 		const secret = 'leak-me-please';
 
 		const cases: CatalogEntry[] = [
-			{ name: '', url: 'https://mcp.example.com/mcp', authEnv: 'T' },
-			{ name: 'x', url: '', authEnv: 'T' },
-			{ name: 'x', url: 'not-a-url', authEnv: 'T' },
-			{ name: 'x', url: 'https://mcp.example.com/mcp', authEnv: '' },
+			{ name: '', url: 'https://mcp.example.com/mcp', authEnv: 'T', tools: ['x'] },
+			{ name: 'x', url: '', authEnv: 'T', tools: ['x'] },
+			{ name: 'x', url: 'not-a-url', authEnv: 'T', tools: ['x'] },
+			{ name: 'x', url: 'https://mcp.example.com/mcp', authEnv: '', tools: ['x'] },
+			{ name: 'x', url: 'https://mcp.example.com/mcp', authEnv: 'T', tools: [] },
 		];
 
 		for (const entry of cases) {
@@ -155,5 +165,19 @@ describe('resolveIntegrationCatalog', () => {
 			expect(thrown.message).toMatch(/\[mcp-catalog\]/);
 			expect(thrown.message).not.toContain(secret);
 		}
+	});
+});
+
+describe('INTEGRATION_CATALOG', () => {
+	test('mounts no tool that can change something', () => {
+		const tools = INTEGRATION_CATALOG.flatMap((entry) => entry.tools);
+
+		const writes = tools.filter((name) =>
+			/^(create|update|delete|upsert|put|submit)|execute|invoke|canvas|investigation|feedback/i.test(
+				name,
+			),
+		);
+
+		expect(writes).toEqual([]);
 	});
 });

@@ -6,6 +6,14 @@ Amendment (2026-09-20): catalog rows may select Basic authentication and a fixed
 allowlist. The Langfuse row uses both so Coworker can inspect completed traces while
 Langfuse's write tools remain unmounted. Existing Bearer/open-mount rows are unchanged.
 
+Amendment (2026-12-25): open mounting ends. Every row must list its `tools`, and the
+reviewed rows list only read tools. This replaces decision 2 and the "all mounted" parts
+below. The Cloudflare and Honeycomb rows had mounted everything, so text injected through
+a web page or a Slack message could change infrastructure whenever the token allowed it.
+Cloudflare's `execute` runs any API call and has no read-only mode, so it is not mounted
+and live Cloudflare reads are lost. Restore them with a typed read-only tool, not by
+listing `execute`. Token scopes remain a second boundary: keep them read-only.
+
 Ease of adding integrations outweighs per-tool proxy gating for remote MCP servers. The Coworker mounts a deploy-time **Integration Catalog** of MCP URLs via Flue `useMcpConnection`, authenticates with **deployment Worker secrets** (one shared deployment identity), and exposes every discovered tool to the model. For MCP calls, the server's tool surface and the provider-enforced credential scopes are the action boundary; the harness adds no per-operation authorization layer. The GitHub App **Credential Proxy** remains the existing trusted native path for branch/PR/checkpoint operations; open MCP does not replace it.
 
 ## Context
