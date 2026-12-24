@@ -29,7 +29,7 @@ function stubHandlers(
 		readRef: refuse,
 		createBranch: refuse,
 		createPullRequest: refuse,
-		vendPushToken: refuse,
+		pushBranch: refuse,
 		...overrides,
 	};
 }
@@ -83,7 +83,7 @@ describe('executeProxy', () => {
 		expect(result).toEqual({ ok: true, data: { fullName: 'org/repo' } });
 	});
 
-	test.each(['createBranch', 'vendPushToken'] as const)(
+	test.each(['createBranch', 'pushBranch'] as const)(
 		'refuses an investigation %s before handler execution',
 		async (op) => {
 			const handler = vi.fn<ProxyHandler>();

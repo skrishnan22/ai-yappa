@@ -6,7 +6,7 @@ export type ProxyOp =
 	| 'readRef'
 	| 'createBranch'
 	| 'createPullRequest'
-	| 'vendPushToken';
+	| 'pushBranch';
 
 export const OPS_BY_SUBMISSION = {
 	'code-change': [
@@ -15,7 +15,7 @@ export const OPS_BY_SUBMISSION = {
 		'readRef',
 		'createBranch',
 		'createPullRequest',
-		'vendPushToken',
+		'pushBranch',
 	],
 	investigation: ['readIssue', 'readRepoMetadata', 'readRef'],
 } as const satisfies Record<SubmissionType, readonly ProxyOp[]>;

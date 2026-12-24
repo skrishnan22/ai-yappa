@@ -27,7 +27,7 @@ function baseHandlers(
 		readRef: refuse(),
 		createBranch: refuse(),
 		createPullRequest: refuse(),
-		vendPushToken: refuse(),
+		pushBranch: refuse(),
 		...overrides,
 	};
 }

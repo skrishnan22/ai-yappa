@@ -19,7 +19,7 @@ Status: draft for implementation. This supersedes the exploratory working note; 
 | D11 | Integration tools are **brain-side** via the credential proxy; the sandbox gets only workspace tools                                                              | Reading issues/alerts/logs needs no sandbox round-trip; only git push needs a credential-shaped thing inside                                                    |
 | D12 | Two submission types: **code-change** and **investigation** (read-only operations)                                                                                | Alert-triggered work is investigate-and-report; smaller blast radius, easier to auto-trigger later                                                              |
 | D13 | GitHub authorization is deterministic trusted Worker policy, not a signed internal token                                                                          | Repository and submission type come from trusted conversation context; the model supplies only typed operation parameters                                       |
-| D14 | No model-callable tool returns a credential or accepts repository, permission, destination, or arbitrary-header fields                                            | `vendPushToken` is internal checkpoint machinery; prompt injection can request named operations, never choose their authority                                   |
+| D14 | No model-callable tool returns a credential or accepts repository, permission, destination, or arbitrary-header fields                                            | `pushBranch` is internal checkpoint machinery; prompt injection can request named operations, never choose their authority                                   |
 
 ## 2. Architecture
 
@@ -143,7 +143,7 @@ The proxy is the only component holding real **integration** credentials: the Gi
 5. maps the result to a credential-free public shape; and
 6. appends `{ts, conversationId, submissionId, repo, op, paramsDigest, outcome, latency}` to the conversation audit log. A cross-conversation audit store and rate limits remain deferred.
 
-The model never supplies the repository or submission type, and operation parameters contain no `repo` field. `vendPushToken` is internal checkpoint machinery and is not registered as a Flue tool.
+The model never supplies the repository or submission type, and operation parameters contain no `repo` field. `pushBranch` is internal checkpoint machinery and is not registered as a Flue tool.
 
 **Tool access model (D11).** Tools split by where they run:
 
@@ -154,7 +154,7 @@ The model never supplies the repository or submission type, and operation parame
 
 - `readIssue(number)` / `readRepoMetadata()` / internal `readRef(ref)`
 - `createBranch(name, fromSha)` / `createPullRequest(head, base, title, body)`
-- internal `vendPushToken()` → installation token for one checkpoint push (code-change submissions only)
+- internal `pushBranch(oldSha, newSha, pack)` → pushes a sandbox-built pack to the conversation's working branch from the Worker (code-change submissions only)
 
 All handlers receive the canonical repository through trusted `OperationContext`; none accepts it as an operation parameter.
 
@@ -214,9 +214,9 @@ The load-bearing observation: **the brain is trusted code making untrusted decis
 
 **Brain-side read (any submission type).** Loop requests `readIssue(number)` → owner attaches trusted `OperationContext` → proxy authorizes the named operation → cached read installation token → GitHub API → typed JSON back into the loop → audit event. Sandbox uninvolved; no credential moved.
 
-**Sandbox checkpoint push (code-change only).** Brain requests `checkpoint(expectedSha)` → owner canonicalizes the trusted repo and derives the working branch → sandbox runs credential-free `git rev-parse HEAD` and must match `expectedSha` → internal policy authorizes `vendPushToken` → proxy creates a fresh one-repository token with exactly `contents:write` → owner injects it into the **per-exec environment of one `git push --no-verify`** targeting the explicit `https://github.com/<owner>/<repo>.git` URL. Redirects and interactive prompting are disabled; mutable `origin` and repository hooks are ignored. Token-bearing stdout/stderr is discarded in favor of static errors. The owner confirms the exact remote branch SHA through trusted `readRef` and revokes the push token after every post-issuance success or failure. The model never receives the token, but the sandbox Git process does; effective exposure is seconds-to-minutes, not absent.
+**Checkpoint push (code-change only, ADR 0026).** Brain requests `checkpoint(expectedSha)` → owner canonicalizes the trusted repo and derives the working branch → sandbox runs `git rev-parse HEAD`, which must match `expectedSha` → owner reads the branch's current SHA through trusted `readRef` and refuses an update that would drop pushed commits → sandbox writes the missing objects to a pack file (25 MiB limit) → internal policy authorizes `pushBranch` → the Worker sends the pack to `https://github.com/<owner>/<repo>.git/git-receive-pack` with its own installation token, for that one branch, conditional on the SHA it read → owner confirms the remote SHA. No GitHub credential enters the sandbox, so sandbox git config, `PATH`, hooks and processes have nothing to steal.
 
-**Investigation read (v3).** Alert thread → trusted context marks the submission as `investigation` → static policy refuses `createBranch`, `createPullRequest`, and `vendPushToken` before their handlers run. Brain calls `cfRead`/`awsRead`, reasons, and posts the report. If repo inspection is needed, a sandbox hydrates through a read-only path; no push vending exists for this type.
+**Investigation read (v3).** Alert thread → trusted context marks the submission as `investigation` → static policy refuses `createBranch`, `createPullRequest`, and `pushBranch` before their handlers run. Brain calls `cfRead`/`awsRead`, reasons, and posts the report. If repo inspection is needed, a sandbox hydrates through a read-only path; no push exists for this type.
 
 **LLM calls.** The loop runs in the conversation owner (D5), so LLM keys never approach the sandbox — agents that run their loop inside a sandbox must build an LLM proxy to get this property; we get it free. Flue is built on Pi and supports its providers; the Cloudflare runtime additionally offers a built-in `cloudflare/*` AI gateway needing no API keys. Either way, route through **Cloudflare AI Gateway** semantics: budgets, logging, caching, retries, key rotation. Per-conversation token budget enforced in the owner (a hijacked or looping agent burns a bounded amount before `awaiting_human`); global monthly cap at the gateway.
 
@@ -288,7 +288,7 @@ The original M1 layout used the Flue Modal blueprint. On 2026-08-30 D2 first cha
 ### M2 layout (2026-08-31)
 
 - The proxy lives in this Worker as `src/proxy/*` (in-process `executeProxy`). No HTTP `/github/*` split and no D1 cross-conversation audit table yet; audit records append to Flue `usePersistentState('proxy-audit')` on the conversation.
-- The owner supplies trusted `OperationContext`; `executeProxy` enforces the static submission policy. No internal signed authorization token or related secret exists. `vendPushToken` is not a Flue tool.
+- The owner supplies trusted `OperationContext`; `executeProxy` enforces the static submission policy. No internal signed authorization token or related secret exists. `pushBranch` is not a Flue tool.
 - `readRef` is a proxy op used by checkpoint confirmation. It is not mounted as a model tool.
 - `checkpointWorkingBranch` confirms local `HEAD` matches `expectedSha` before vending a fresh `contents:write` token, pushes with hooks/redirects/prompts disabled to the explicit canonical GitHub URL, discards token-bearing process output, confirms the remote ref, and revokes afterward without masking a checkpoint error.
 - Production GitHub port/handlers and per-repository read/trusted-write token caches are reused across tool calls in the isolate. Push tokens are never cached.
