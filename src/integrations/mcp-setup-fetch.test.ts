@@ -354,6 +354,37 @@ test("one instance's setup timeout does not fail another instance's handshake in
 	expect(methods).toEqual(['notifications/initialized', 'tools/list']);
 });
 
+test(
+	"another connection's later setup step does not clear a timeout's cooldown",
+	{ timeout: 5_000 },
+	async () => {
+		let initializes = 0;
+
+		serve({
+			// Every initialize but B's hangs. B's initialize answers at 100 ms and
+			// its notifications/initialized at ~250 ms: after A's 200 ms timeout.
+			behavior: (method) => (method === 'initialize' && ++initializes !== 2 ? 'hung' : 'json'),
+			delayMs: (method) =>
+				method === 'initialize' ? 100 : method === 'notifications/initialized' ? 150 : 0,
+		});
+
+		const fetch = mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS });
+		const a = elapsed(connect(fetch));
+		const b = elapsed(connect(fetch));
+
+		expect((await a).error?.message).toMatch(/did not answer initialize/);
+		expect((await b).value?.tools.map((tool) => tool.name)).toEqual(['mcp__fake__search']);
+
+		// The next turn skips the server instead of waiting on initialize again.
+		methods = [];
+
+		const next = await elapsed(connect(fetch));
+
+		expect(next.error?.message).toMatch(/timed out during setup/);
+		expect(methods).toEqual([]);
+	},
+);
+
 test.each([
 	{ name: 'an id with no data line', stream: 'id: 1\n\n' },
 	{ name: 'an empty id', stream: 'id:\ndata: x\n\n' },

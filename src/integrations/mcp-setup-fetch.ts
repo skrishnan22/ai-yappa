@@ -9,9 +9,10 @@
  * included, and passes every other request through untouched: tool calls, the
  * standalone SSE `GET`, and the session `DELETE` keep the SDK's own limits.
  *
- * A server whose setup timed out fails fast for a short cooldown, so later
- * turns in the same isolate do not wait again. Errors that are already fast
- * (HTTP errors, refused connections) do not start a cooldown.
+ * A server whose setup timed out fails new connections fast until a 60 s
+ * cooldown expires, so later turns in the same isolate do not wait again.
+ * Errors that are already fast (HTTP errors, refused connections) do not
+ * start a cooldown.
  */
 import * as v from 'valibot';
 
@@ -95,10 +96,10 @@ export function mcpSetupFetch({
 
 		try {
 			const response = await globalThis.fetch(input, { ...init, signal });
-			const settled = await readSetupResponse({ response, message, signal });
-			recentTimeouts.delete(server);
 
-			return settled;
+			// A success does not clear a cooldown: it may be another connection's
+			// later step, which says nothing about initialize. It expires instead.
+			return await readSetupResponse({ response, message, signal });
 		} catch (error) {
 			if (deadline.signal.aborted && !init?.signal?.aborted) {
 				recentTimeouts.set(server, now());
