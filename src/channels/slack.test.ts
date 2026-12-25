@@ -159,6 +159,69 @@ function recordingRuntime(exists = true) {
 	return { runtime, dispatchRequests };
 }
 
+// Fake only setTimeout and the clock; setImmediate stays real, so real I/O
+// (the signature check, D1) still runs. Drivers advance simulated time only
+// while no real I/O is pending, so results do not depend on machine speed.
+function useSimulatedTime(): void {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+	// Fake timers do not reach AbortSignal.timeout; route it through setTimeout.
+	vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+		const controller = new AbortController();
+		setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+
+		return controller.signal;
+	});
+}
+
+// One real event-loop turn; simulated time does not move.
+function realTurn(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+// Like workerd's fetch: a request rejects when its signal aborts, at once if it already has.
+function rejectOnAbort<T>(init: RequestInit | undefined): Promise<T> {
+	const signal = init?.signal;
+
+	if (signal?.aborted) return Promise.reject(signal.reason);
+
+	return new Promise<T>((_resolve, reject) => {
+		signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+	});
+}
+
+// Resolves after `ms` of simulated time, or rejects when the request's signal aborts.
+function slackLatency(ms: number, init: RequestInit | undefined): Promise<void> {
+	const signal = init?.signal;
+
+	if (signal?.aborted) return Promise.reject(signal.reason);
+
+	return new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(resolve, ms);
+
+		signal?.addEventListener(
+			'abort',
+			() => {
+				clearTimeout(timer);
+				reject(signal.reason);
+			},
+			{ once: true },
+		);
+	});
+}
+
+// Hono's fetch may return a Response or a Promise of one.
+function settledFlag(response: Response | Promise<Response>): () => boolean {
+	let settled = false;
+
+	const settle = () => {
+		settled = true;
+	};
+
+	Promise.resolve(response).then(settle, settle);
+
+	return () => settled;
+}
+
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
@@ -212,32 +275,41 @@ describe('Slack ingress', () => {
 		// Slack redelivers an event it has not seen acked by then.
 		const SLACK_ACK_WINDOW_MS = 3000;
 
-		// Fake timers do not reach AbortSignal.timeout; route it through setTimeout.
-		function fakeTimersWithAbortTimeout(): void {
-			vi.useFakeTimers();
-			vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-				const controller = new AbortController();
-				setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+		type Timing = { admittedAt?: number; dispatchedAt?: number };
 
-				return controller.signal;
-			});
+		// Records, in simulated time, when admission starts and when dispatch lands.
+		function timedRuntime({ admissionMs = 0 }: { admissionMs?: number } = {}) {
+			const { runtime, dispatchRequests } = recordingRuntime();
+			const timing: Timing = {};
+
+			const timed: SlackRuntime = {
+				getAgentInstance: async (...args) => {
+					timing.admittedAt ??= Date.now();
+
+					if (admissionMs) await new Promise((resolve) => setTimeout(resolve, admissionMs));
+
+					return runtime.getAgentInstance(...args);
+				},
+				dispatch: async (...args) => {
+					timing.dispatchedAt = Date.now();
+
+					return runtime.dispatch(...args);
+				},
+			};
+
+			return { runtime: timed, dispatchRequests, timing };
 		}
 
-		// Like workerd's fetch: a pending request rejects when its signal aborts.
-		function rejectOnAbort<T>(init: RequestInit | undefined): Promise<T> {
-			return new Promise<T>((_resolve, reject) => {
-				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-					once: true,
-				});
-			});
-		}
-
-		async function mentionAndWait(
-			runtime: SlackRuntime,
-			dispatchRequests: unknown[],
-		): Promise<{ status: number; elapsedMs: number }> {
+		// Simulated time stands still through the real signature check; from
+		// admission on, only fake timers gate progress.
+		async function mentionAndWait({
+			runtime,
+			timing,
+		}: {
+			runtime: SlackRuntime;
+			timing: Timing;
+		}): Promise<{ status: number; elapsedMs: number }> {
 			const channel = createSlackChannelForEnv(env, codexAuth, runtime);
-			const start = Date.now();
 
 			const response = channel.route().fetch(
 				signedEventRequest(
@@ -251,18 +323,27 @@ describe('Slack ingress', () => {
 				),
 			);
 
-			for (let step = 0; step < 100 && dispatchRequests.length === 0; step++) {
+			const settled = settledFlag(response);
+
+			while (timing.admittedAt === undefined && !settled()) await realTurn();
+
+			// 10 s of simulated time is far past any deadline.
+			for (let step = 0; step < 200 && timing.dispatchedAt === undefined; step++) {
 				await vi.advanceTimersByTimeAsync(50);
 			}
 
-			const elapsedMs = Date.now() - start;
+			const { admittedAt, dispatchedAt } = timing;
 
-			return { status: (await response).status, elapsedMs };
+			if (admittedAt === undefined || dispatchedAt === undefined) {
+				throw new Error('No dispatch within 10 s of simulated time');
+			}
+
+			return { status: (await response).status, elapsedMs: dispatchedAt - admittedAt };
 		}
 
 		test('dispatches without context when Slack never answers', async () => {
-			fakeTimersWithAbortTimeout();
-			const { runtime, dispatchRequests } = recordingRuntime();
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime();
 			let historyCalls = 0;
 
 			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
@@ -271,7 +352,7 @@ describe('Slack ingress', () => {
 				return rejectOnAbort<Response>(init);
 			});
 
-			const { status, elapsedMs } = await mentionAndWait(runtime, dispatchRequests);
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
 
 			expect(status).toBe(200);
 			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
@@ -281,7 +362,7 @@ describe('Slack ingress', () => {
 		});
 
 		test('dispatches the pages that arrived when the deadline cuts a page mid-body', async () => {
-			fakeTimersWithAbortTimeout();
+			useSimulatedTime();
 			let unhandled = 0;
 
 			const onUnhandled = () => {
@@ -289,7 +370,7 @@ describe('Slack ingress', () => {
 			};
 
 			process.on('unhandledRejection', onUnhandled);
-			const { runtime, dispatchRequests } = recordingRuntime();
+			const { runtime, dispatchRequests, timing } = timedRuntime();
 			let historyCalls = 0;
 
 			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
@@ -309,10 +390,14 @@ describe('Slack ingress', () => {
 				}
 
 				// Headers arrive; the body stalls until the deadline errors it.
+				const signal = init?.signal;
+
 				const body = new ReadableStream<Uint8Array>({
 					start(controller) {
 						controller.enqueue(new TextEncoder().encode('{"ok":true,"messages":['));
-						init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+
+						if (signal?.aborted) controller.error(signal.reason);
+						signal?.addEventListener('abort', () => controller.error(signal.reason), {
 							once: true,
 						});
 					},
@@ -324,9 +409,10 @@ describe('Slack ingress', () => {
 			});
 
 			try {
-				const { status, elapsedMs } = await mentionAndWait(runtime, dispatchRequests);
-				vi.useRealTimers();
-				await new Promise((resolve) => setTimeout(resolve, 10));
+				const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+				// Unhandled rejections are reported on later real turns.
+				for (let turn = 0; turn < 10; turn++) await realTurn();
 
 				expect(status).toBe(200);
 				expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
@@ -343,23 +429,14 @@ describe('Slack ingress', () => {
 		});
 
 		test('counts slow admission work against the budget', async () => {
-			fakeTimersWithAbortTimeout();
-			const { runtime, dispatchRequests } = recordingRuntime();
-
-			const slowRuntime: SlackRuntime = {
-				...runtime,
-				getAgentInstance: async (...args) => {
-					await new Promise((resolve) => setTimeout(resolve, 1500));
-
-					return runtime.getAgentInstance(...args);
-				},
-			};
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime({ admissionMs: 1500 });
 
 			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) =>
 				rejectOnAbort<Response>(init),
 			);
 
-			const { status, elapsedMs } = await mentionAndWait(slowRuntime, dispatchRequests);
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
 
 			expect(status).toBe(200);
 			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
@@ -673,27 +750,31 @@ describe('Slack ingress', () => {
 			},
 		);
 
-		// A remote D1: each read or write the Decide path makes costs `ms`.
-		function slowLog(log: DecisionLog, ms: number): DecisionLog {
-			const pause = () => new Promise((resolve) => setTimeout(resolve, ms));
+		// A remote D1: each read or write the Decide path makes first waits `ms` of
+		// simulated time. `pending` counts real D1 calls in flight, so the driver
+		// can hold simulated time still until they finish.
+		function slowLog(log: DecisionLog, ms: number) {
+			let pending = 0;
+
+			async function slow<T>(call: () => Promise<T>): Promise<T> {
+				await new Promise((resolve) => setTimeout(resolve, ms));
+				pending++;
+
+				try {
+					return await call();
+				} finally {
+					pending--;
+				}
+			}
 
 			return {
-				...log,
-				latest: async (cardId) => {
-					await pause();
-
-					return log.latest(cardId);
-				},
-				decide: async (decision) => {
-					await pause();
-
-					return log.decide(decision);
-				},
-				listCards: async (conversationId) => {
-					await pause();
-
-					return log.listCards(conversationId);
-				},
+				log: {
+					...log,
+					latest: (cardId) => slow(() => log.latest(cardId)),
+					decide: (decision) => slow(() => log.decide(decision)),
+					listCards: (conversationId) => slow(() => log.listCards(conversationId)),
+				} satisfies DecisionLog,
+				pending: () => pending,
 			};
 		}
 
@@ -702,21 +783,11 @@ describe('Slack ingress', () => {
 			const warn = vi.spyOn(console, 'warn');
 			const updatedCards: string[] = [];
 
-			// Slack at 800 ms per call; like real fetch, a request rejects when its signal aborts.
+			// Slack at 800 ms of simulated time per call.
 			vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
 				const method = new URL(String(input)).pathname.replace('/api/', '');
 
-				await new Promise<void>((resolve, reject) => {
-					const timer = setTimeout(resolve, 800);
-					init?.signal?.addEventListener(
-						'abort',
-						() => {
-							clearTimeout(timer);
-							reject(init.signal?.reason);
-						},
-						{ once: true },
-					);
-				});
+				await slackLatency(800, init);
 
 				if (method === 'chat.update') {
 					const text = await new Response(init?.body).text();
@@ -728,9 +799,13 @@ describe('Slack ingress', () => {
 			const db = await openTestDatabase();
 			const planning = createD1PlanningStore(db);
 
+			// 500 ms per query: latest, decide and listCards put the redraw's update
+			// past a deadline shared from the start of the interaction.
+			const slow = slowLog(planning.log, 500);
+
 			const channel = createSlackChannelForEnv(env, codexAuth, runtime, {
 				...planning,
-				log: slowLog(planning.log, 400),
+				log: slow.log,
 			});
 
 			const conversationId = channel.instanceId({
@@ -766,7 +841,9 @@ describe('Slack ingress', () => {
 				},
 			};
 
-			const response = await channel.route().fetch(
+			useSimulatedTime();
+
+			const pending = channel.route().fetch(
 				signedInteractionRequest({
 					type: 'view_submission',
 					team: { id: WORKSPACE_TEAM },
@@ -776,11 +853,22 @@ describe('Slack ingress', () => {
 				}),
 			);
 
+			const settled = settledFlag(pending);
+
+			// 20 s of simulated time; it stands still while a real D1 call is in flight.
+			for (let step = 0; step < 400 && !settled(); step++) {
+				while (slow.pending() > 0) await realTurn();
+				await vi.advanceTimersByTimeAsync(50);
+			}
+
+			expect(settled()).toBe(true);
+			const response = await pending;
+
 			expect(response.status).toBe(200);
 			expect(dispatchRequests).toHaveLength(1);
 			expect(updatedCards).toContain('1710000000.000010');
 			expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
-		}, 15_000);
+		});
 	});
 });
 
