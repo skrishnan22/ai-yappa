@@ -382,18 +382,32 @@ describe('reply images', () => {
 				? { ok: false, error: 'invalid_arguments' }
 				: { ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F1' };
 		});
-		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findArtifact);
-		const image = { artifactId: artifact.artifactId, altText: 'A flow.' };
-		const data = v.parse(tool.input, { text: 'Flows', images: [image, image] });
+		// Distinct titles, so the report must name the image that failed, not the one posted.
+		const chart = { ...artifact, artifactId: 'art_00000000000000000002', title: 'Chart' };
 
-		await expect(tool.run({ data, toolCallId: 'partial', log })).resolves.toMatchObject({
+		const findEither = async (artifactId: string) =>
+			artifactId === chart.artifactId ? chart : findArtifact(artifactId);
+
+		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findEither);
+
+		const data = v.parse(tool.input, {
+			text: 'Flows',
+			images: [
+				{ artifactId: artifact.artifactId, altText: 'A flow.' },
+				{ artifactId: chart.artifactId, altText: 'A chart.' },
+			],
+		});
+
+		const result = await tool.run({ data, toolCallId: 'partial', log });
+
+		expect(result).toMatchObject({
 			output: {
 				posted: true,
 				images: {
 					posted: true,
 					fileIds: ['F1'],
 					error: expect.stringMatching(
-						/1 of 2 images.*"Flow" \(.*invalid_arguments.*Do not post the message again/,
+						/1 of 2 images.*"Chart" \(.*invalid_arguments.*Do not post the message again/,
 					),
 				},
 			},

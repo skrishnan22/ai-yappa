@@ -138,7 +138,9 @@ async function uploadBytes({
 	});
 
 	// Only the status matters. An unread body would hold its connection open.
-	await response.body?.cancel();
+	// A failed cancel is cleanup only: it must not fail an accepted upload or
+	// hide the HTTP status below.
+	await response.body?.cancel().catch(() => undefined);
 
 	if (!response.ok) {
 		throw new Error(`Slack rejected the image upload (HTTP ${response.status}).`);

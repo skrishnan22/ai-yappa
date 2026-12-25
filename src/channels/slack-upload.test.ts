@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import type { SlackBotClient } from './slack-reply.ts';
-import { uploadThreadImages, type ThreadImage } from './slack-upload.ts';
+import { UPLOAD_CONCURRENCY, uploadThreadImages, type ThreadImage } from './slack-upload.ts';
 
 const image: ThreadImage = {
 	filename: 'art_1.png',
@@ -45,55 +45,97 @@ test('uploads every image and shares them in the thread with one completion', as
 	});
 	const files = fakeFiles({ failCompletions: 0 });
 
-	try {
-		const result = await uploadThreadImages({
-			client: { files },
-			channelId: 'C1',
-			threadTs: '1.2',
-			images: [image, { ...image, filename: 'art_2.png', title: 'Chart' }],
-		});
+	const result = await uploadThreadImages({
+		client: { files },
+		channelId: 'C1',
+		threadTs: '1.2',
+		images: [image, { ...image, filename: 'art_2.png', title: 'Chart' }],
+	});
 
-		expect(result).toEqual({ fileIds: ['F1', 'F2'], failed: [] });
-		expect(posted).toEqual(['https://files.example/upload/1', 'https://files.example/upload/2']);
-		expect(files.getUploadURLExternal).toHaveBeenCalledWith({
-			filename: 'art_1.png',
-			length: 3,
-			alt_txt: 'A flow diagram.',
-		});
-		expect(files.completeUploadExternal).toHaveBeenCalledOnce();
-		expect(files.completeUploadExternal).toHaveBeenCalledWith({
-			files: [
-				{ id: 'F1', title: 'Flow' },
-				{ id: 'F2', title: 'Chart' },
-			],
-			channel_id: 'C1',
-			thread_ts: '1.2',
-		});
-	} finally {
-		vi.unstubAllGlobals();
-	}
+	expect(result).toEqual({ fileIds: ['F1', 'F2'], failed: [] });
+	expect(posted).toEqual(['https://files.example/upload/1', 'https://files.example/upload/2']);
+	expect(files.getUploadURLExternal).toHaveBeenCalledWith({
+		filename: 'art_1.png',
+		length: 3,
+		alt_txt: 'A flow diagram.',
+	});
+	expect(files.completeUploadExternal).toHaveBeenCalledOnce();
+	expect(files.completeUploadExternal).toHaveBeenCalledWith({
+		files: [
+			{ id: 'F1', title: 'Flow' },
+			{ id: 'F2', title: 'Chart' },
+		],
+		channel_id: 'C1',
+		thread_ts: '1.2',
+	});
 });
 
 test('a failed completion starts a fresh upload instead of completing the same file twice', async () => {
 	vi.stubGlobal('fetch', async () => new Response('OK'));
 	const files = fakeFiles({ failCompletions: 1 });
 
-	try {
-		const result = await uploadThreadImages({
-			client: { files },
-			channelId: 'C1',
-			threadTs: '1.2',
-			images: [image],
-		});
+	const result = await uploadThreadImages({
+		client: { files },
+		channelId: 'C1',
+		threadTs: '1.2',
+		images: [image],
+	});
 
-		expect(result).toEqual({ fileIds: ['F2'], failed: [] });
-		expect(files.completeUploadExternal.mock.calls.map(([args]) => args.files)).toEqual([
-			[{ id: 'F1', title: 'Flow' }],
-			[{ id: 'F2', title: 'Flow' }],
-		]);
-	} finally {
-		vi.unstubAllGlobals();
-	}
+	expect(result).toEqual({ fileIds: ['F2'], failed: [] });
+	expect(files.completeUploadExternal.mock.calls.map(([args]) => args.files)).toEqual([
+		[{ id: 'F1', title: 'Flow' }],
+		[{ id: 'F2', title: 'Flow' }],
+	]);
+});
+
+/** A byte-upload response whose body records being cancelled, and can fail the cancel. */
+function cancelTrackedResponse({ status, cancelFails }: { status: number; cancelFails: boolean }) {
+	const state = { cancelled: false };
+
+	const body = new ReadableStream<Uint8Array>({
+		cancel() {
+			state.cancelled = true;
+
+			if (cancelFails) throw new Error('connection reset');
+		},
+	});
+
+	return { response: new Response(body, { status }), state };
+}
+
+test('cancels the byte-upload body on success and on an HTTP error', async () => {
+	const ok = cancelTrackedResponse({ status: 200, cancelFails: false });
+	const rejected = cancelTrackedResponse({ status: 500, cancelFails: false });
+	const responses = [ok.response, rejected.response];
+	vi.stubGlobal('fetch', async () => responses.shift());
+
+	const result = await uploadThreadImages({
+		client: { files: fakeFiles({ failCompletions: 0 }) },
+		channelId: 'C1',
+		threadTs: '1.2',
+		images: [image, { ...image, filename: 'art_2.png', title: 'Chart' }],
+	});
+
+	expect(ok.state.cancelled).toBe(true);
+	expect(rejected.state.cancelled).toBe(true);
+	expect(result.fileIds).toEqual(['F1']);
+});
+
+test('a failed body cancel neither fails an accepted upload nor hides an HTTP error', async () => {
+	const ok = cancelTrackedResponse({ status: 200, cancelFails: true });
+	const rejected = cancelTrackedResponse({ status: 500, cancelFails: true });
+	const responses = [ok.response, rejected.response];
+	vi.stubGlobal('fetch', async () => responses.shift());
+
+	const result = await uploadThreadImages({
+		client: { files: fakeFiles({ failCompletions: 0 }) },
+		channelId: 'C1',
+		threadTs: '1.2',
+		images: [image, { ...image, filename: 'art_2.png', title: 'Chart' }],
+	});
+
+	expect(result.fileIds).toEqual(['F1']);
+	expect(JSON.stringify(result.failed)).toContain('HTTP 500');
 });
 
 const numbered = (count: number): ThreadImage[] =>
@@ -142,8 +184,9 @@ test('uploads at most four images at once and posts them in the order given', as
 		images: numbered(5),
 	});
 
-	await vi.waitFor(() => expect(held.size).toBe(4));
-	expect(files.getUploadURLExternal).toHaveBeenCalledTimes(4);
+	expect(UPLOAD_CONCURRENCY).toBe(4);
+	await vi.waitFor(() => expect(held.size).toBe(UPLOAD_CONCURRENCY));
+	expect(files.getUploadURLExternal).toHaveBeenCalledTimes(UPLOAD_CONCURRENCY);
 
 	finish('4.png');
 	await vi.waitFor(() => expect(held.has('5.png')).toBe(true));
