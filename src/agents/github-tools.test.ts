@@ -246,6 +246,7 @@ describe('checkpoint_working_branch', () => {
 		expect(exec).toHaveBeenLastCalledWith(expect.stringContaining('git push'), {
 			env: expect.any(Object),
 			timeoutMs: PUSH_TIMEOUT_MS,
+			signal: expect.any(AbortSignal),
 		});
 	});
 });

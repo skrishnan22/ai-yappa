@@ -33,7 +33,7 @@ const TIMEOUT_EXIT_CODE = 124;
 
 export type CheckpointExec = (
 	command: string,
-	options: { env: ExecEnv; timeoutMs?: number },
+	options: { env: ExecEnv; timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 
 export function workingBranchName(conversationId: string): string {
@@ -166,16 +166,21 @@ async function execPush({
 	env: GitEnv;
 }): ReturnType<CheckpointExec> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	// Tells the sandbox adapter to stop watching a call we no longer wait on.
+	const abandoned = new AbortController();
 
 	const silent = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(PUSH_TIMED_OUT)),
-			PUSH_TIMEOUT_MS + PUSH_TIMEOUT_GRACE_MS,
-		);
+		timer = setTimeout(() => {
+			// Reject first, so this error wins over the abort.
+			reject(new Error(PUSH_TIMED_OUT));
+			abandoned.abort();
+		}, PUSH_TIMEOUT_MS + PUSH_TIMEOUT_GRACE_MS);
 	});
 
 	try {
-		return await Promise.race([exec(command, { env, timeoutMs: PUSH_TIMEOUT_MS }), silent]);
+		const pushed = exec(command, { env, timeoutMs: PUSH_TIMEOUT_MS, signal: abandoned.signal });
+
+		return await Promise.race([pushed, silent]);
 	} finally {
 		clearTimeout(timer);
 	}

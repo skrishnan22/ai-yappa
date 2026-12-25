@@ -243,6 +243,47 @@ describe('daytona factory', () => {
 		await vi.advanceTimersByTimeAsync(5_000);
 		await rejection;
 	});
+
+	test.each([
+		['between probes', 0],
+		['while a probe is in flight', 5_000],
+	])('stops polling an exec the caller aborts %s', async (_label, abortAfterMs) => {
+		vi.useFakeTimers();
+
+		const sandbox = createFakeSandbox({
+			process: {
+				async executeCommand() {
+					return await new Promise(() => {});
+				},
+			},
+		});
+
+		let answerProbe = () => {};
+
+		const refreshData = vi.fn<() => Promise<void>>(
+			() =>
+				new Promise((resolve) => {
+					answerProbe = resolve;
+				}),
+		);
+
+		sandbox.refreshData = refreshData;
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+		const abandoned = new AbortController();
+		const pending = flueSandbox.exec('sleep 30', { signal: abandoned.signal });
+		// oxlint-disable-next-line vitest/valid-expect -- assertion must attach before the abort
+		const rejection = expect(pending).rejects.toThrow(/abort/i);
+		await vi.advanceTimersByTimeAsync(abortAfterMs);
+		abandoned.abort();
+		await rejection;
+		answerProbe();
+		const probes = refreshData.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(60_000);
+
+		expect(refreshData).toHaveBeenCalledTimes(probes);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });
 
 describe('container lease', () => {

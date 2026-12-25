@@ -64,7 +64,7 @@ export async function performCheckpoint(
 	io: {
 		exec: (
 			command: string,
-			options: { env: ExecEnv; timeoutMs?: number },
+			options: { env: ExecEnv; timeoutMs?: number; signal?: AbortSignal },
 		) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 		revoke: (token: string) => Promise<void>;
 	},
@@ -133,8 +133,8 @@ export function githubTools(args: { conversationId: string; repo: string; audit:
 			async run({ data, harness }) {
 				return runGithubTool(args, (ready) =>
 					performCheckpoint(ready.ctx, data, {
-						exec: (command, { env, timeoutMs }) =>
-							harness.sandbox.exec(command, { env, timeoutMs }),
+						exec: (command, { env, timeoutMs, signal }) =>
+							harness.sandbox.exec(command, { env, timeoutMs, signal }),
 						revoke: (token) => ready.port.revokeInstallationToken(token),
 					}),
 				);

@@ -282,11 +282,25 @@ describe('checkpointWorkingBranch push timeout', () => {
 	test('stops waiting on a sandbox that never answers, and revokes the token', async () => {
 		vi.useFakeTimers();
 		const revoke = vi.fn<(token: string) => Promise<void>>(async () => {});
+		const unhandled = vi.fn<(reason: Error) => void>();
+		process.on('unhandledRejection', unhandled);
+		let pushSignal: AbortSignal | undefined;
 
-		const exec: CheckpointExec = async (command) =>
-			command === 'git rev-parse HEAD'
-				? { stdout: 'abc123\n', stderr: '', exitCode: 0 }
-				: new Promise<never>(() => {});
+		// Rejects only after the backstop, like a sandbox call that fails late.
+		const exec: CheckpointExec = async (command, { signal }) => {
+			if (command === 'git rev-parse HEAD') {
+				return { stdout: 'abc123\n', stderr: '', exitCode: 0 };
+			}
+
+			pushSignal = signal;
+
+			return new Promise<never>((_, reject) => {
+				setTimeout(
+					() => reject(new Error('late sandbox failure')),
+					PUSH_TIMEOUT_MS + PUSH_TIMEOUT_GRACE_MS + 1000,
+				);
+			});
+		};
 
 		const failure = checkpointWorkingBranch(checkpointArgs({ exec, revoke })).then(
 			() => 'resolved',
@@ -295,10 +309,26 @@ describe('checkpointWorkingBranch push timeout', () => {
 
 		await vi.advanceTimersByTimeAsync(PUSH_TIMEOUT_MS);
 		expect(revoke).not.toHaveBeenCalled();
+		expect(pushSignal?.aborted).toBe(false);
 		await vi.advanceTimersByTimeAsync(PUSH_TIMEOUT_GRACE_MS);
 		const message = await failure;
 
 		expect(message).toContain('git push timed out after 300 s');
+		expect(pushSignal?.aborted).toBe(true);
 		expect(revoke).toHaveBeenCalledExactlyOnceWith('ghs_test');
+
+		await vi.advanceTimersByTimeAsync(1000);
+		vi.useRealTimers();
+		// Node reports unhandled rejections once the microtask queue has drained.
+		await new Promise((resolve) => setImmediate(resolve));
+		process.off('unhandledRejection', unhandled);
+		expect(unhandled).not.toHaveBeenCalled();
+	});
+
+	test('leaves no timer behind after a push that answers', async () => {
+		vi.useFakeTimers();
+		await checkpointWorkingBranch(checkpointArgs());
+
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

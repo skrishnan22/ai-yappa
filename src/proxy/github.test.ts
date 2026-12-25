@@ -540,6 +540,7 @@ describe('GitHub request deadline', () => {
 			const { value } = await settle(readRepo(), ms * 2);
 
 			expect(value).toMatchObject({ fullName: 'acme/api' });
+			expect(vi.getTimerCount()).toBe(0);
 		},
 	);
 
@@ -576,6 +577,7 @@ describe('GitHub request deadline', () => {
 		stubGitHub(() => 'drop');
 
 		expect((await settle(readRepo(), 0)).error).toBe('fetch failed');
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	test('gives up on a hung token revoke', async () => {
