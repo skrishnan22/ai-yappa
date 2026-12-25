@@ -5,7 +5,12 @@ import { createParallelProvider } from './parallel.ts';
 import { createWebSearchRouter } from './router.ts';
 import type { ProviderId } from './types.ts';
 
-type Behavior = 'hang' | 'hang-ignoring-signal' | 'stall-body' | { okAfterMs: number };
+type Behavior =
+	| 'hang'
+	| 'hang-ignoring-signal'
+	| 'stall-body'
+	| { okAfterMs: number }
+	| { status: number };
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -83,6 +88,19 @@ describe('web search deadlines', () => {
 		expect(calls).toEqual(['exa']);
 	});
 
+	test('a hung page fetch fails over at the fetch deadline, not before', async () => {
+		const { router, calls } = setup({ exa: 'hang', parallel: { okAfterMs: 0 } });
+		const settled = track(router.fetch({ urls: ['https://example.com'] }));
+
+		await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS - 1);
+		expect(settled.done).toBe(false);
+		expect(calls).toEqual(['exa']);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(settled.promise).resolves.toMatchObject({ provider: 'parallel' });
+		expect(calls).toEqual(['exa', 'parallel']);
+	});
+
 	test('a cancelled tool call aborts the request without failover or cooldown', async () => {
 		const { router, calls, cooldown, signals } = setup({ exa: 'hang', parallel: { okAfterMs: 0 } });
 		const controller = new AbortController();
@@ -143,29 +161,49 @@ describe('web search deadlines', () => {
 		});
 	});
 
-	test('a success after a concurrent timeout clears the cooldown', async () => {
-		const { router, cooldown, calls } = setup({
-			exa: ['hang', { okAfterMs: SEARCH_TIMEOUT_MS - 100 }, { okAfterMs: 0 }],
+	test('a late timeout does not shorten a longer cooldown set by a concurrent call', async () => {
+		const { router, cooldown } = setup({
+			exa: ['hang', { status: 401 }],
 			parallel: { okAfterMs: 0 },
 		});
 
 		const first = track(router.search({ query: 'a', maxResults: 5 }));
 
 		await vi.advanceTimersByTimeAsync(500);
-		const second = track(router.search({ query: 'b', maxResults: 5 }));
+		const keyRejectedAt = Date.now();
 
-		await vi.advanceTimersByTimeAsync(SEARCH_TIMEOUT_MS - 500);
+		await expect(router.search({ query: 'b', maxResults: 5 })).resolves.toMatchObject({
+			provider: 'parallel',
+		});
+		expect(cooldown.get('exa')).toBe(keyRejectedAt + 60 * 60 * 1000);
+
+		await vi.advanceTimersByTimeAsync(SEARCH_TIMEOUT_MS);
 		await expect(first.promise).resolves.toMatchObject({ provider: 'parallel' });
+		expect(cooldown.get('exa')).toBe(keyRejectedAt + 60 * 60 * 1000);
+	});
+
+	test('a success on one endpoint does not clear a timeout cooldown from the other', async () => {
+		const { router, cooldown, calls } = setup({
+			exa: ['hang', { okAfterMs: SEARCH_TIMEOUT_MS - 1_000 }],
+			parallel: { okAfterMs: 0 },
+		});
+
+		const hungFetch = track(router.fetch({ urls: ['https://example.com/a'] }));
+
+		await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS - 5_000);
+		const slowSearch = track(router.search({ query: 'q', maxResults: 5 }));
+
+		await vi.advanceTimersByTimeAsync(5_000);
+		await expect(hungFetch.promise).resolves.toMatchObject({ provider: 'parallel' });
+		await vi.advanceTimersByTimeAsync(SEARCH_TIMEOUT_MS);
+		await expect(slowSearch.promise).resolves.toMatchObject({ provider: 'exa' });
 		expect(cooldown.has('exa')).toBe(true);
 
-		await vi.advanceTimersByTimeAsync(400);
-		await expect(second.promise).resolves.toMatchObject({ provider: 'exa' });
-		expect(cooldown.has('exa')).toBe(false);
+		const nextFetch = track(router.fetch({ urls: ['https://example.com/b'] }));
 
-		await expect(router.search({ query: 'c', maxResults: 5 })).resolves.toMatchObject({
-			provider: 'exa',
-		});
-		expect(calls).toEqual(['exa', 'exa', 'parallel', 'exa']);
+		await vi.advanceTimersByTimeAsync(0);
+		await expect(nextFetch.promise).resolves.toMatchObject({ provider: 'parallel' });
+		expect(calls).toEqual(['exa', 'exa', 'parallel', 'parallel']);
 	});
 });
 
@@ -195,6 +233,8 @@ function setup(behaviors: Record<ProviderId, Behavior | Behavior[]>) {
 			if (behavior === 'stall-body') {
 				return new Response(new ReadableStream({ start() {} }), { status: 200 });
 			}
+
+			if ('status' in behavior) return new Response('{}', { status: behavior.status });
 
 			return respondAfter(behavior.okAfterMs)(_url, init);
 		});

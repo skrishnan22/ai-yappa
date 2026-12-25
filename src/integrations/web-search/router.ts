@@ -74,15 +74,16 @@ export function createWebSearchRouter({
 			try {
 				const result = await execute(provider);
 
-				// A concurrent call may have cooled this provider; a success proves it healthy.
-				cooldown.delete(provider.id);
-
 				return result;
 			} catch (error) {
 				if (signal?.aborted) throw new Error(`web_${operation} cancelled`, { cause: error });
 
 				if (error instanceof ProviderUnavailableError) {
-					cooldown.set(provider.id, now() + error.cooldownMs);
+					// Only extend: a late timeout must not shorten a concurrent call's longer cooldown.
+					cooldown.set(
+						provider.id,
+						Math.max(cooldown.get(provider.id) ?? 0, now() + error.cooldownMs),
+					);
 					failures.push(`${provider.id}: ${error.message}`);
 					continue;
 				}
