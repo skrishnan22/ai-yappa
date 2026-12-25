@@ -22,6 +22,7 @@ describe('postProviderJson', () => {
 			url: provider === 'exa' ? 'https://api.exa.ai/search' : 'https://api.parallel.ai/v1/search',
 			apiKey: 'k',
 			body: { query: 'x' },
+			timeoutMs: 10_000,
 			fetchImpl,
 		});
 	}
