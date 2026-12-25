@@ -518,6 +518,7 @@ describe('publishCardEvent', () => {
 	});
 
 	test('a new submission posts a new Slack message', async () => {
+		vi.useFakeTimers();
 		const { posts, updates, persisted, bind } = setupCard();
 
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
@@ -534,14 +535,16 @@ describe('publishCardEvent', () => {
 			routed({ type: 'tool_start', submissionId: 'sub-2', toolName: 'bash' }),
 			4_000,
 		);
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(posts.map((entry) => entry.ts)).toEqual(['card-1', 'card-2']);
 		expect(persisted.at(-1)?.submissionId).toBe('sub-2');
 		expect(persisted.at(-1)?.messageTs).toBe('card-2');
-		expect(updates.every((entry) => entry.ts === 'card-2')).toBe(true);
+		expect(updates).toEqual([{ ts: 'card-2' }]);
 	});
 
 	test('persists settlement when the terminal ping fails, then retries it', async () => {
+		vi.useFakeTimers();
 		let notifies = 0;
 
 		const { persisted } = setupCard({
@@ -564,10 +567,14 @@ describe('publishCardEvent', () => {
 			}),
 			2_000,
 		);
-		await publishCardEvent(
+
+		const settled = publishCardEvent(
 			routed({ type: 'submission_settled', submissionId: 'sub-1', outcome: 'completed' }),
 			3_000,
 		);
+
+		await vi.advanceTimersByTimeAsync(2_000);
+		await settled;
 
 		expect(notifies).toBe(2);
 		expect(persisted.at(-1)?.status).toBe('completed');
@@ -741,9 +748,10 @@ describe('card write coalescing', () => {
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
 		await vi.advanceTimersByTimeAsync(2_000);
 		const started = toolStart('bash');
-		await vi.advanceTimersByTimeAsync(5_000);
+		await vi.advanceTimersByTimeAsync(7_000);
 		await started;
 
+		// Failed at once, failed again 2 s later, landed 4 s after that.
 		expect(updates(writes)).toHaveLength(3);
 		expect(updates(writes).at(-1)?.text).toContain('Running a command');
 		expect(vi.getTimerCount()).toBe(0);
@@ -765,9 +773,75 @@ describe('card write coalescing', () => {
 		await vi.advanceTimersByTimeAsync(600_000);
 		await started;
 
-		// The first write and five flushes, each tried twice by the client.
-		expect(updates(writes)).toHaveLength(12);
+		// The first write and five flushes.
+		expect(updates(writes)).toHaveLength(6);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test('after retries give up, the next event writes on the normal interval', async () => {
+		vi.useFakeTimers();
+		let down = true;
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update' && down) throw new TypeError('Network connection lost.');
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		void toolStart('bash');
+
+		// Advance until the flush retries have given up and left no timer.
+		for (
+			let second = 0;
+			second < 300 && (updates(writes).length === 0 || vi.getTimerCount() > 0);
+			second++
+		) {
+			await vi.advanceTimersByTimeAsync(1_000);
+		}
+
+		down = false;
+		await vi.advanceTimersByTimeAsync(3_000);
+		const before = updates(writes).length;
+		void toolStart('read');
+		await vi.advanceTimersByTimeAsync(2_000);
+
+		expect(updates(writes)).toHaveLength(before + 1);
+		expect(updates(writes).at(-1)?.text).toContain('Reading a file');
+	});
+
+	test('a settlement that gives up does not hold back the next submission', async () => {
+		vi.useFakeTimers();
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update') throw new TypeError('Network connection lost.');
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		const outcome = { gaveUp: false };
+		const settled = settle();
+
+		settled.catch(() => {
+			outcome.gaveUp = true;
+		});
+
+		// Stop the clock the moment the settlement gives up.
+		for (let tick = 0; tick < 600 && !outcome.gaveUp; tick++) {
+			await vi.advanceTimersByTimeAsync(100);
+		}
+
+		await expect(settled).rejects.toThrow('Network connection lost');
+
+		const posts = () => writes.filter((write) => write.method === 'chat.postMessage');
+
+		expect(posts()).toHaveLength(1);
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-2' }));
+		expect(posts()).toHaveLength(2);
 	});
 
 	test('the settled card lands through a dropped connection and leaves no timer', async () => {
@@ -793,7 +867,8 @@ describe('card write coalescing', () => {
 
 			return undefined;
 		});
-		await vi.advanceTimersByTimeAsync(10_000);
+		// Three attempts fail; the fourth lands after waits of 2, 4, and 8 s.
+		await vi.advanceTimersByTimeAsync(15_000);
 
 		expect(settledAt).toBeGreaterThan(0);
 		expect(updates(writes).at(-1)?.text).toMatch(/^Completed/);

@@ -101,7 +101,9 @@ type CardHandle = {
 const CARD_WRITE_INTERVAL_MS = 2_000;
 
 // A failed intermediate write is retried by a flush after 2, 4, 8, 16, then
-// 32 seconds; after that the next event or the settlement carries the state.
+// 32 seconds (or a rate limit's retry-after). After that no flush is
+// scheduled; the next event writes on the normal interval, or the settlement
+// carries the state.
 const MAX_FLUSH_RETRIES = 5;
 
 // The settled card retries inside its own delivery, so no timer outlives the
@@ -240,7 +242,13 @@ async function deliverCardEvent(event: RoutedCardEvent, now: number): Promise<vo
 	const nextState = withModelRoute(applied.state, handle);
 	const changed = cardChanged(handle.state, nextState);
 
-	if (!changed && applied.notify === undefined && !handle.dirty) return;
+	if (!changed && !applied.notify && !handle.dirty) return;
+
+	// A new submission's card starts clean of the previous card's failures.
+	if (handle.state?.submissionId !== nextState.submissionId) {
+		handle.failedWrites = 0;
+		handle.nextWriteAt = 0;
+	}
 
 	handle.state = nextState;
 	handle.lastEventAt = now;
@@ -256,11 +264,13 @@ async function deliverCardEvent(event: RoutedCardEvent, now: number): Promise<vo
 async function syncCard(handle: CardHandle, notify: string | undefined): Promise<void> {
 	const state = handle.state;
 
-	if (!state || (!handle.dirty && notify === undefined)) return;
-	const settling = notify !== undefined || isTerminal(state.status);
+	if (!state || (!handle.dirty && !notify)) return;
+	const settling = Boolean(notify) || isTerminal(state.status);
 	const port = handle.token ? slackCardPort(handle.token) : undefined;
 
 	if (!port) {
+		clearTimeout(handle.flushTimer);
+		handle.flushTimer = undefined;
 		handle.dirty = false;
 		handle.persist(state);
 
@@ -284,29 +294,38 @@ async function syncCard(handle: CardHandle, notify: string | undefined): Promise
 		} catch (error) {
 			const retryAfter = error instanceof WebAPIRateLimitedError ? error.retryAfter : undefined;
 			handle.failedWrites++;
-			handle.nextWriteAt = Date.now() + retryDelayMs(retryAfter, handle.failedWrites);
 
-			if (handle.failedWrites <= MAX_FLUSH_RETRIES) scheduleFlush(handle);
+			if (handle.failedWrites > MAX_FLUSH_RETRIES) {
+				handle.nextWriteAt = Date.now() + retryDelayMs(retryAfter, 1);
+
+				return;
+			}
+
+			handle.nextWriteAt = Date.now() + retryDelayMs(retryAfter, handle.failedWrites);
+			scheduleFlush(handle);
 		}
 
 		return;
 	}
 
-	for (let attempt = 1; ; attempt++) {
-		try {
-			await writeCard(handle, port, notify);
-			break;
-		} catch (error) {
-			if (attempt >= SETTLE_ATTEMPTS) throw error;
-			const retryAfter = error instanceof WebAPIRateLimitedError ? error.retryAfter : undefined;
-			const waitMs = Math.min(retryDelayMs(retryAfter, attempt), MAX_SETTLE_WAIT_MS);
-			await new Promise((resolve) => setTimeout(resolve, waitMs));
+	try {
+		for (let attempt = 1; ; attempt++) {
+			try {
+				await writeCard(handle, port, notify);
+				break;
+			} catch (error) {
+				if (attempt >= SETTLE_ATTEMPTS) throw error;
+				const retryAfter = error instanceof WebAPIRateLimitedError ? error.retryAfter : undefined;
+				const waitMs = Math.min(retryDelayMs(retryAfter, attempt), MAX_SETTLE_WAIT_MS);
+				await new Promise((resolve) => setTimeout(resolve, waitMs));
+			}
 		}
+	} finally {
+		// Landed or given up, the next submission's card posts without waiting
+		// out this one's interval or failures.
+		handle.failedWrites = 0;
+		handle.nextWriteAt = 0;
 	}
-
-	handle.failedWrites = 0;
-	// The next submission's card posts without waiting out this one's interval.
-	handle.nextWriteAt = 0;
 }
 
 // One attempt at the card write, then the settle ping. Events and flushes run
@@ -345,7 +364,7 @@ async function writeCard(
 			handle.state = written;
 		}
 
-		if (notify !== undefined && written.notifyPosted !== true) {
+		if (notify && !written.notifyPosted) {
 			await port.notify({
 				channel: handle.channelId,
 				threadTs: handle.threadTs,
@@ -781,7 +800,7 @@ function statusEmoji(status: CardStatus): string {
 // The card has its own client: a rate-limited card write must not pause the
 // shared client the reply tool posts through. Rate-limited calls reject so
 // the card can drop the write; a hung socket times out instead of stalling
-// the card chain.
+// the card chain. syncCard owns retries, so the client makes one attempt.
 let cardClient: { token: string; client: SlackBotClient } | undefined;
 
 function getCardClient(token: string): SlackBotClient {
@@ -789,7 +808,7 @@ function getCardClient(token: string): SlackBotClient {
 		const client = new WebClient(token, {
 			fetch: slackFetch,
 			rejectRateLimitedCalls: true,
-			retryConfig: { retries: 1 },
+			retryConfig: { retries: 0 },
 			timeout: 10_000,
 		});
 
