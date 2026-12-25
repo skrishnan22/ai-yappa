@@ -12,7 +12,7 @@ import {
 	type RunCardState,
 } from './run-card.ts';
 import { stringParam, stubSlackApi } from './testing/slack-api-stub.ts';
-import { __resetSlackClientForTests } from './slack-reply.ts';
+import { __resetSlackClientForTests, getSlackClient } from './slack-reply.ts';
 
 type SlackCardPort = {
 	post(args: {
@@ -71,6 +71,7 @@ function stubCardApi(port: SlackCardPort) {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
 	__resetRunCardForTests();
 	__resetSlackClientForTests();
 	vi.unstubAllGlobals();
@@ -406,16 +407,19 @@ describe('publishCardEvent', () => {
 	}
 
 	test('replays a submission boundary that arrived before the card was bound', async () => {
+		vi.useFakeTimers();
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-2' }), 1_000);
 		const { posts, updates } = setupCard({ state: working({ messageTs: 'old.ts' }) });
 
 		await publishCardEvent(routed({ type: 'hydration', phase: 'start' }), 2_000);
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(posts.map((p) => p.ts)).toEqual(['card-1']);
 		expect(updates).toEqual([{ ts: 'card-1' }]);
 	});
 
 	test('posts once when hydration overlaps a new submission', async () => {
+		vi.useFakeTimers();
 		let releasePost = () => {};
 
 		const postGate = new Promise<void>((resolve) => {
@@ -446,6 +450,7 @@ describe('publishCardEvent', () => {
 
 		releasePost();
 		await Promise.all([running, hydration]);
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(posts).toEqual(['card-1']);
 		expect(updates).toEqual([{ ts: 'card-1' }]);
@@ -570,6 +575,8 @@ describe('publishCardEvent', () => {
 	});
 
 	test('persists the settled card even if every terminal ping attempt fails', async () => {
+		vi.useFakeTimers();
+
 		const { persisted } = setupCard({
 			port: {
 				async notify() {
@@ -579,17 +586,21 @@ describe('publishCardEvent', () => {
 		});
 
 		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }), 1_000);
-		await expect(
-			publishCardEvent(
-				routed({
-					type: 'submission_settled',
-					submissionId: 'sub-1',
-					outcome: 'failed',
-					error: 'boom',
-				}),
-				2_000,
-			),
-		).rejects.toThrow('slack down');
+
+		const settled = publishCardEvent(
+			routed({
+				type: 'submission_settled',
+				submissionId: 'sub-1',
+				outcome: 'failed',
+				error: 'boom',
+			}),
+			2_000,
+		);
+
+		settled.catch(() => {});
+		await vi.advanceTimersByTimeAsync(14_000);
+		await expect(settled).rejects.toThrow('slack down');
+		expect(vi.getTimerCount()).toBe(0);
 
 		expect(persisted.at(-1)?.status).toBe('failed');
 		expect(persisted.at(-1)?.notifyPosted).not.toBe(true);
@@ -612,5 +623,269 @@ describe('publishCardEvent', () => {
 		expect(persisted[0]?.status).toBe('working');
 		expect(persisted[0]?.messageTs).toBeNull();
 		expect(calls).toEqual([]);
+	});
+});
+
+describe('card write coalescing', () => {
+	type Write = { method: string; text: string; at: number };
+
+	// Records each card write; `respond` may return a non-200 response, or
+	// hold the write open, before the default success.
+	function stubWrites(respond?: (write: Write) => Promise<Response | undefined>) {
+		const writes: Write[] = [];
+
+		vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+			const body = await new Response(init?.body).text();
+			const params = new URLSearchParams(body);
+
+			const write = {
+				method: new URL(String(input)).pathname.replace('/api/', ''),
+				text: params.get('text') ?? '',
+				at: Date.now(),
+			};
+
+			writes.push(write);
+
+			return (await respond?.(write)) ?? Response.json({ ok: true, ts: 'card-1' });
+		});
+
+		return writes;
+	}
+
+	const updates = (writes: Write[]) => writes.filter((write) => write.method === 'chat.update');
+
+	function bind() {
+		bindRunCard({
+			instanceId: 'conversation-1',
+			channelId: 'C1',
+			threadTs: '1.2',
+			state: null,
+			persist: () => {},
+			token: TOKEN,
+		});
+	}
+
+	const toolStart = (toolName: string) =>
+		publishCardEvent(routed({ type: 'tool_start', submissionId: 'sub-1', toolName }));
+
+	const settle = () =>
+		publishCardEvent(
+			routed({ type: 'submission_settled', submissionId: 'sub-1', outcome: 'completed' }),
+		);
+
+	test('collapses steps inside the interval into one write of the latest step', async () => {
+		vi.useFakeTimers();
+		const writes = stubWrites();
+		bind();
+
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await toolStart('bash');
+		await toolStart('read');
+		await toolStart('grep');
+		expect(updates(writes)).toEqual([]);
+
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(updates(writes).map((write) => write.text.split(' · ')[1])).toEqual([
+			'Searching the workspace',
+		]);
+
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(updates(writes)).toHaveLength(1);
+	});
+
+	test('writes the settled card at once, inside the interval', async () => {
+		vi.useFakeTimers();
+		const writes = stubWrites();
+		bind();
+
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await toolStart('bash');
+		await settle();
+
+		expect(updates(writes).map((write) => write.text.split(' · ')[0])).toEqual(['Completed']);
+		expect(vi.getTimerCount()).toBe(0);
+
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(updates(writes)).toHaveLength(1);
+	});
+
+	test('a step after a quiet interval writes at once, so slow turns keep their cadence', async () => {
+		vi.useFakeTimers();
+		const writes = stubWrites();
+		bind();
+
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+
+		for (const toolName of ['bash', 'read', 'grep']) {
+			await vi.advanceTimersByTimeAsync(3_000);
+			const before = updates(writes).length;
+			await toolStart(toolName);
+			expect(updates(writes)).toHaveLength(before + 1);
+		}
+	});
+
+	test('a write lost to a dropped connection is retried without a new event', async () => {
+		vi.useFakeTimers();
+		let drops = 2;
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update' && drops > 0) {
+				drops--;
+				throw new TypeError('Network connection lost.');
+			}
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		const started = toolStart('bash');
+		await vi.advanceTimersByTimeAsync(5_000);
+		await started;
+
+		expect(updates(writes)).toHaveLength(3);
+		expect(updates(writes).at(-1)?.text).toContain('Running a command');
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test('stops retrying a lost write while Slack stays down, without a settlement', async () => {
+		vi.useFakeTimers();
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update') throw new TypeError('Network connection lost.');
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		const started = toolStart('bash');
+		await vi.advanceTimersByTimeAsync(600_000);
+		await started;
+
+		// The first write and five flushes, each tried twice by the client.
+		expect(updates(writes)).toHaveLength(12);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test('the settled card lands through a dropped connection and leaves no timer', async () => {
+		vi.useFakeTimers();
+		let drops = 3;
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update' && drops > 0) {
+				drops--;
+				throw new TypeError('Network connection lost.');
+			}
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await toolStart('bash');
+		let settledAt = 0;
+
+		void settle().then(() => {
+			settledAt = Date.now();
+
+			return undefined;
+		});
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(settledAt).toBeGreaterThan(0);
+		expect(updates(writes).at(-1)?.text).toMatch(/^Completed/);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test('an intermediate write in flight never lands after the settled card', async () => {
+		vi.useFakeTimers();
+		let release = () => {};
+
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update' && write.text.startsWith('Working')) await gate;
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+
+		const inFlight = toolStart('bash');
+		const queued = toolStart('read');
+		const settled = settle();
+
+		release();
+		await Promise.all([inFlight, queued, settled]);
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(updates(writes).map((write) => write.text.split(' · ').slice(0, 2).join(' · '))).toEqual(
+			['Working · Running a command', 'Completed · Completed'],
+		);
+	});
+
+	test('a settled card that is rate limited waits out retry-after, then lands', async () => {
+		vi.useFakeTimers();
+		let limited = true;
+
+		const writes = stubWrites(async (write) => {
+			if (write.method !== 'chat.update' || !limited) return undefined;
+			limited = false;
+
+			return new Response('', { status: 429, headers: { 'retry-after': '5' } });
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		const settled = settle();
+
+		await vi.advanceTimersByTimeAsync(4_900);
+		expect(updates(writes)).toHaveLength(1);
+
+		await vi.advanceTimersByTimeAsync(200);
+		await settled;
+		expect(updates(writes).map((write) => write.text.split(' · ')[0])).toEqual([
+			'Completed',
+			'Completed',
+		]);
+	});
+
+	test('a rate-limited card write does not delay the thread reply', async () => {
+		vi.useFakeTimers();
+
+		const writes = stubWrites(async (write) =>
+			write.method === 'chat.update'
+				? new Response('', { status: 429, headers: { 'retry-after': '30' } })
+				: undefined,
+		);
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		await toolStart('bash');
+		expect(updates(writes)).toHaveLength(1);
+
+		let replied = false;
+
+		void getSlackClient(TOKEN)
+			.chat.postMessage({ channel: 'C1', thread_ts: '1.2', text: 'answer' })
+			.finally(() => {
+				replied = true;
+			});
+		await vi.advanceTimersByTimeAsync(100);
+
+		expect(replied).toBe(true);
+
+		// The dropped write is not retried before retry-after.
+		await toolStart('read');
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(updates(writes)).toHaveLength(1);
 	});
 });
