@@ -127,8 +127,8 @@ describe('loadThreadContext', () => {
 		const context = await loadThreadContext(
 			{
 				conversations: {
-					async replies(args) {
-						if (args.cursor) throw new Error('The operation was aborted');
+					async replies({ cursor }) {
+						if (cursor) throw new Error('The operation was aborted');
 
 						return {
 							messages: [

@@ -428,6 +428,25 @@ describe('Slack ingress', () => {
 			}
 		});
 
+		test('skips the history read once admission has spent the budget', async () => {
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime({ admissionMs: 2500 });
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				return rejectOnAbort<Response>(init);
+			});
+
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBe(2500);
+			expect(historyCalls).toBe(0);
+			expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
+		});
+
 		test('counts slow admission work against the budget', async () => {
 			useSimulatedTime();
 			const { runtime, dispatchRequests, timing } = timedRuntime({ admissionMs: 1500 });
@@ -751,12 +770,14 @@ describe('Slack ingress', () => {
 		);
 
 		// A remote D1: each read or write the Decide path makes first waits `ms` of
-		// simulated time. `pending` counts real D1 calls in flight, so the driver
-		// can hold simulated time still until they finish.
+		// simulated time. `started` turns true on the first call; `pending` counts
+		// real D1 calls in flight, so the driver can hold simulated time still.
 		function slowLog(log: DecisionLog, ms: number) {
+			let started = false;
 			let pending = 0;
 
 			async function slow<T>(call: () => Promise<T>): Promise<T> {
+				started = true;
 				await new Promise((resolve) => setTimeout(resolve, ms));
 				pending++;
 
@@ -774,34 +795,26 @@ describe('Slack ingress', () => {
 					decide: (decision) => slow(() => log.decide(decision)),
 					listCards: (conversationId) => slow(() => log.listCards(conversationId)),
 				} satisfies DecisionLog,
+				started: () => started,
 				pending: () => pending,
 			};
 		}
 
-		test('a decide submission redraws the card when Slack and D1 are slow', async () => {
+		// Submits a decision on a fresh card, with D1 at `d1Ms` per query and Slack
+		// served by `slack`, and drives simulated time until the interaction settles.
+		async function decideOnSlowServices({
+			slack,
+			d1Ms,
+		}: {
+			slack: (input: string | URL, init?: RequestInit) => Promise<Response>;
+			d1Ms: number;
+		}) {
 			const { runtime, dispatchRequests } = recordingRuntime();
 			const warn = vi.spyOn(console, 'warn');
-			const updatedCards: string[] = [];
-
-			// Slack at 800 ms of simulated time per call.
-			vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
-				const method = new URL(String(input)).pathname.replace('/api/', '');
-
-				await slackLatency(800, init);
-
-				if (method === 'chat.update') {
-					const text = await new Response(init?.body).text();
-					updatedCards.push(new URLSearchParams(text).get('ts') ?? '');
-				}
-
-				return Response.json({ ok: true, messages: [] });
-			});
+			vi.stubGlobal('fetch', slack);
 			const db = await openTestDatabase();
 			const planning = createD1PlanningStore(db);
-
-			// 500 ms per query: latest, decide and listCards put the redraw's update
-			// past a deadline shared from the start of the interaction.
-			const slow = slowLog(planning.log, 500);
+			const slow = slowLog(planning.log, d1Ms);
 
 			const channel = createSlackChannelForEnv(env, codexAuth, runtime, {
 				...planning,
@@ -855,19 +868,73 @@ describe('Slack ingress', () => {
 
 			const settled = settledFlag(pending);
 
+			// Simulated time stands still through the real signature check.
+			while (!slow.started() && !settled()) await realTurn();
+
 			// 20 s of simulated time; it stands still while a real D1 call is in flight.
 			for (let step = 0; step < 400 && !settled(); step++) {
 				while (slow.pending() > 0) await realTurn();
 				await vi.advanceTimersByTimeAsync(50);
 			}
 
-			expect(settled()).toBe(true);
-			const response = await pending;
+			if (!settled()) throw new Error('Interaction did not settle within 20 s of simulated time');
+
+			return { response: await pending, dispatchRequests, warn };
+		}
+
+		test('a decide submission redraws the card when Slack and D1 are slow', async () => {
+			const updatedCards: string[] = [];
+
+			// 500 ms per query: latest, decide and listCards put the redraw's update
+			// past a deadline shared from the start of the interaction.
+			const { response, dispatchRequests, warn } = await decideOnSlowServices({
+				d1Ms: 500,
+				// Slack at 800 ms of simulated time per call.
+				slack: async (input, init) => {
+					const method = new URL(String(input)).pathname.replace('/api/', '');
+
+					await slackLatency(800, init);
+
+					if (method === 'chat.update') {
+						const text = await new Response(init?.body).text();
+						updatedCards.push(new URLSearchParams(text).get('ts') ?? '');
+					}
+
+					return Response.json({ ok: true, messages: [] });
+				},
+			});
 
 			expect(response.status).toBe(200);
 			expect(dispatchRequests).toHaveLength(1);
 			expect(updatedCards).toContain('1710000000.000010');
 			expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
+		});
+
+		test('a hung card redraw aborts after its own 2 s timeout', async () => {
+			let updateStartedAt: number | undefined;
+			let updateAbortedAt: number | undefined;
+
+			const { response, dispatchRequests, warn } = await decideOnSlowServices({
+				d1Ms: 0,
+				slack: async (input, init) => {
+					if (!String(input).endsWith('/chat.update'))
+						return Response.json({ ok: true, messages: [] });
+
+					updateStartedAt = Date.now();
+
+					try {
+						return await rejectOnAbort<Response>(init);
+					} finally {
+						updateAbortedAt = Date.now();
+					}
+				},
+			});
+
+			expect(response.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(updateStartedAt).toBeDefined();
+			expect(updateAbortedAt! - updateStartedAt!).toBe(2000);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
 		});
 	});
 });

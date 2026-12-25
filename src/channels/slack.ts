@@ -65,8 +65,9 @@ async function conversationExistsInThread(runtime: SlackRuntime, id: string): Pr
 }
 
 // Thread history is context for the agent, not a dispatch requirement.
+// Without a client (no budget left) there is no history read at all.
 async function dispatchAttributes(
-	slack: SlackBotClient,
+	slack: SlackBotClient | undefined,
 	thread: SlackThreadRef,
 	eventId: string,
 	userId: string | undefined,
@@ -74,10 +75,12 @@ async function dispatchAttributes(
 ): Promise<SignalAttributes & { modelRoute: ModelRoute }> {
 	let threadContext: string | undefined;
 
-	try {
-		threadContext = await loadThreadContext(slack, thread);
-	} catch {
-		// Dispatch without it.
+	if (slack) {
+		try {
+			threadContext = await loadThreadContext(slack, thread);
+		} catch {
+			// Dispatch without it.
+		}
 	}
 
 	return { ...buildSignalAttributes(eventId, userId, threadContext), modelRoute };
@@ -391,11 +394,13 @@ async function admitThread({
 				return;
 			}
 
+			// AbortSignal.timeout(0) fires only on a later turn, after page 1 has gone out.
+			const historyMs = INGRESS_HISTORY_BUDGET_MS - (Date.now() - admittedAt);
+
 			const attributes = await dispatchAttributes(
-				historySlackClient({
-					token: env.SLACK_BOT_TOKEN,
-					deadlineMs: Math.max(0, INGRESS_HISTORY_BUDGET_MS - (Date.now() - admittedAt)),
-				}),
+				historyMs > 0
+					? historySlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: historyMs })
+					: undefined,
 				thread,
 				eventId,
 				userId,
