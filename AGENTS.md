@@ -33,6 +33,7 @@ Implementation source of truth: `SLACK_AGENT_SPEC.md`. Milestone scope: `SLACK_A
 - `pnpm run deploy` — build and deploy the Worker. Merges to `main` run this from `.github/workflows/deploy.yml`.
 - `pnpm run check:types` — typecheck.
 - `pnpm test` — Vitest (`src/**/*.test.ts`).
+- While iterating, run `pnpm test <file>`. Run the full suite once before a PR, not concurrently with build or typecheck.
 - `pnpm run lint` / `pnpm run fmt:check` — Oxlint and Oxfmt (also CI).
 - `pnpm run gitleaks` — local secret scan (`gitleaks` on PATH; `brew install gitleaks`). Pre-commit runs staged lint/format plus `gitleaks:staged`. CI uses `ghcr.io/gitleaks/gitleaks:v8.30.1`.
 - `pnpm flue docs search <query>` — search the Flue docs from the terminal (then `flue docs read <path>`).

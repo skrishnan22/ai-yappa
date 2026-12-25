@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { buildPackagedSkill, parseSkillMarkdown } from '@flue/runtime/internal';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
 	plugins: [
@@ -30,5 +30,12 @@ export default defineConfig({
 	],
 	test: {
 		include: ['src/**/*.test.ts'],
+		// Scratch benchmarks (src/__bench*) are local-only and can run for minutes.
+		exclude: [...configDefaults.exclude, '**/__bench*/**'],
+		// Miniflare and subprocess startup can exceed the 5s default on a busy machine.
+		testTimeout: 20_000,
+		hookTimeout: 20_000,
+		// Leave cores free locally, where other sessions share the machine.
+		maxWorkers: process.env.CI ? undefined : 4,
 	},
 });
