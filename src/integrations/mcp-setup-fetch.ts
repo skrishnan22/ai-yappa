@@ -29,8 +29,16 @@ const setupMessageSchema = v.object({
 type SetupMessage = v.InferOutput<typeof setupMessageSchema>;
 
 const responseSchema = v.union([
-	v.object({ id: v.union([v.string(), v.number()]), result: v.unknown() }),
-	v.object({ id: v.union([v.string(), v.number()]), error: v.unknown() }),
+	v.object({
+		jsonrpc: v.literal('2.0'),
+		id: v.union([v.string(), v.number()]),
+		result: v.unknown(),
+	}),
+	v.object({
+		jsonrpc: v.literal('2.0'),
+		id: v.union([v.string(), v.number()]),
+		error: v.unknown(),
+	}),
 ]);
 
 /** Isolate-local: server name → when its last setup request timed out. */
@@ -73,7 +81,9 @@ export function mcpSetupFetch({
 
 		const timedOutAt = recentTimeouts.get(server);
 
-		if (timedOutAt && now() - timedOutAt < cooldownMs) {
+		// Only a new connection checks the cooldown: another instance in this
+		// isolate may be mid-handshake with the same server.
+		if (message.method === 'initialize' && timedOutAt && now() - timedOutAt < cooldownMs) {
 			throw new Error(
 				`MCP server "${server}" timed out during setup ${Math.round((now() - timedOutAt) / 1000)} s ago; skipped until the cooldown ends`,
 			);
@@ -132,69 +142,126 @@ async function readSetupResponse({
 		reader.cancel(signal.reason).catch(() => undefined);
 	};
 
-	signal.addEventListener('abort', onAbort, { once: true });
+	// The deadline may already have passed while the headers were in flight.
+	if (signal.aborted) onAbort();
+	else signal.addEventListener('abort', onAbort, { once: true });
 
 	const decoder = new TextDecoder();
 	const chunks: Uint8Array[] = [];
-	let text = '';
+	const scanner = sseScanner();
+	let finished = false;
 
 	try {
 		for (;;) {
 			const { value, done } = await reader.read();
 			signal.throwIfAborted();
 
-			if (done) break;
-
-			chunks.push(value);
-
-			if (!sse) continue;
-
-			text += decoder.decode(value, { stream: true });
-			const head = sseThroughResponse(text, message.id);
-
-			if (head !== undefined) {
-				reader.cancel().catch(() => undefined);
-
-				return copyResponse(response, new TextEncoder().encode(head));
+			if (done) {
+				finished = true;
+				break;
 			}
+
+			if (!sse) {
+				chunks.push(value);
+				continue;
+			}
+
+			const end = scanner.push(decoder.decode(value, { stream: true }), message.id);
+
+			if (end) return copyResponse(response, new TextEncoder().encode(scanner.text.slice(0, end)));
 		}
 	} finally {
 		signal.removeEventListener('abort', onAbort);
+
+		if (!finished) reader.cancel().catch(() => undefined);
 	}
 
-	// With an event id the SDK resumes the stream with a GET; without one it
-	// would wait out its own 60 s request timeout for an answer that never comes.
-	if (sse && !/^id:/m.test(text.replace(/\r\n?/g, '\n'))) {
+	if (!sse) return copyResponse(response, concat(chunks));
+
+	// With a dispatched event id the SDK resumes the stream with a GET; without
+	// one it would wait out its own 60 s request timeout for an answer that
+	// never comes.
+	if (!scanner.primed) {
 		throw new Error(`MCP server closed the ${message.method} event stream without a response`);
 	}
 
-	return copyResponse(response, concat(chunks));
+	return copyResponse(response, new TextEncoder().encode(scanner.text + decoder.decode()));
 }
 
 /**
- * The SSE text through the event that carries the response to `id`, or
- * `undefined` until that event is complete.
+ * Incremental SSE scan with the SDK's rules (eventsource-parser 3): lines end
+ * at CR, LF, or CRLF; an event dispatches at a blank line only if it had a
+ * data line; the SDK reads JSON-RPC only from events typed `message` or
+ * untyped, and resumes a stream only after an event with a non-empty id.
  */
-function sseThroughResponse(text: string, id: SetupMessage['id']): string | undefined {
-	const blocks = text.replace(/\r\n?/g, '\n').split('\n\n');
-	// The last block is still open.
-	const complete = blocks.slice(0, -1);
-	const index = complete.findIndex((block) => isResponseEvent(block, id));
+function sseScanner() {
+	let text = '';
+	let cursor = 0;
+	let primed = false;
+	let id = '';
+	let type = '';
+	let data: string[] = [];
 
-	return index === -1 ? undefined : `${complete.slice(0, index + 1).join('\n\n')}\n\n`;
+	/** The next complete line, or `undefined`. A trailing CR may be half a CRLF. */
+	function nextLine(): string | undefined {
+		const lf = text.indexOf('\n', cursor);
+		const cr = text.indexOf('\r', cursor);
+		const end = lf === -1 || (cr !== -1 && cr < lf) ? cr : lf;
+
+		if (end === -1 || (end === cr && end === text.length - 1)) return undefined;
+
+		const line = text.slice(cursor, end);
+		cursor = end + (text.startsWith('\r\n', end) ? 2 : 1);
+
+		return line;
+	}
+
+	return {
+		get text() {
+			return text;
+		},
+		get primed() {
+			return primed;
+		},
+		/** Appends text; returns the offset just past the reply to `requestId`, once seen. */
+		push(chunk: string, requestId: SetupMessage['id']): number | undefined {
+			text += chunk;
+
+			for (let line = nextLine(); line !== undefined; line = nextLine()) {
+				if (line === '') {
+					const dispatched = data.length > 0;
+					const reply = dispatched && (!type || type === 'message') && isReply(data, requestId);
+
+					if (dispatched && id) primed = true;
+
+					id = '';
+					type = '';
+					data = [];
+
+					if (reply) return cursor;
+
+					continue;
+				}
+
+				const colon = line.indexOf(':');
+				const field = colon === -1 ? line : line.slice(0, colon);
+
+				const value =
+					colon === -1 ? '' : line.slice(line.startsWith(': ', colon) ? colon + 2 : colon + 1);
+
+				if (field === 'data') data.push(value);
+				else if (field === 'event') type = value;
+				else if (field === 'id' && !value.includes('\0')) id = value;
+			}
+
+			return undefined;
+		},
+	};
 }
 
-function isResponseEvent(block: string, id: SetupMessage['id']): boolean {
-	const data = block
-		.split('\n')
-		.filter((line) => line.startsWith('data:'))
-		.map((line) => line.slice(line.startsWith('data: ') ? 6 : 5))
-		.join('\n');
-
-	if (!data) return false;
-
+function isReply(data: readonly string[], id: SetupMessage['id']): boolean {
 	try {
-		const parsed = v.safeParse(responseSchema, JSON.parse(data));
+		const parsed = v.safeParse(responseSchema, JSON.parse(data.join('\n')));
 
 		return parsed.success && parsed.output.id === id;
 	} catch {

@@ -264,3 +264,174 @@ test('an SSE setup stream that closes after an event id is left for the SDK to r
 
 	expect(text).toBe('id: 1\ndata:\n\n');
 });
+
+/** Answers every `initialize` with `respond`; other methods are not reached. */
+function serveInitialize(respond: (init: RequestInit) => Promise<Response>): void {
+	vi.stubGlobal(
+		'fetch',
+		vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+			if (!init) throw new Error('expected a request init');
+
+			return respond(init);
+		}),
+	);
+}
+
+function openSse(text: string, onCancel: () => void = () => undefined): Response {
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			if (text) controller.enqueue(new TextEncoder().encode(text));
+		},
+		cancel: onCancel,
+	});
+
+	return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+const initializeResult = (id: number) =>
+	JSON.stringify({
+		jsonrpc: '2.0',
+		id,
+		result: {
+			protocolVersion: '2025-06-18',
+			capabilities: { tools: {} },
+			serverInfo: { name: 'fake', version: '1' },
+		},
+	});
+
+test.each([
+	{ name: 'a buffered chunk', text: ': keep-alive\n\n' },
+	{ name: 'no data yet', text: '' },
+])(
+	'bounds and cancels a response whose headers arrive after the deadline, with $name',
+	{ timeout: 5_000 },
+	async ({ text }) => {
+		let cancelled = false;
+
+		serveInitialize(async () => {
+			// Ignores the abort, as a slow network stack may.
+			await new Promise((resolve) => setTimeout(resolve, TIMEOUT_MS + 100));
+
+			return openSse(text, () => {
+				cancelled = true;
+			});
+		});
+
+		const result = await elapsed(connect(mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS })));
+
+		expect(result.error?.message).toBe('MCP server "fake" did not answer initialize within 200 ms');
+		expect(result.ms).toBeLessThan(TIMEOUT_MS + 1_000);
+		expect(cancelled).toBe(true);
+	},
+);
+
+test("one instance's setup timeout does not fail another instance's handshake in flight", async () => {
+	serve({ behavior: () => 'hung' });
+	const fetch = mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS });
+
+	// Instance A's initialize times out and starts the isolate-wide cooldown.
+	expect((await elapsed(connect(fetch))).error?.message).toMatch(/did not answer initialize/);
+
+	serve({ behavior: () => 'json' });
+	methods = [];
+
+	// A new connection skips the server...
+	await expect(connect(fetch)).rejects.toThrow(/timed out during setup/);
+
+	// ...but instance B, already past initialize, finishes its handshake.
+
+	const initialized = await fetch('https://fake.test/mcp', {
+		method: 'POST',
+		body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+	});
+
+	const list = await fetch('https://fake.test/mcp', {
+		method: 'POST',
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+	});
+
+	expect([initialized.status, list.status]).toEqual([202, 200]);
+	expect(methods).toEqual(['notifications/initialized', 'tools/list']);
+});
+
+test.each([
+	{ name: 'an id with no data line', stream: 'id: 1\n\n' },
+	{ name: 'an empty id', stream: 'id:\ndata: x\n\n' },
+	{ name: 'an unterminated event', stream: 'id: 1\ndata: x' },
+])(
+	'a setup stream that closes after $name fails fast, as the SDK would not resume it',
+	{ timeout: 5_000 },
+	async ({ stream }) => {
+		serveInitialize(
+			async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+		);
+
+		const result = await elapsed(connect(mcpSetupFetch({ server: 'fake', timeoutMs: 2_000 })));
+
+		expect(result.error?.message).toBe(
+			'MCP server closed the initialize event stream without a response',
+		);
+		expect(result.ms).toBeLessThan(1_000);
+	},
+);
+
+test.each([
+	{
+		name: 'under a non-message event type',
+		event: `event: other\ndata: ${initializeResult(0)}\n\n`,
+	},
+	{
+		name: 'without jsonrpc 2.0',
+		event: `data: ${JSON.stringify({ id: 0, result: { protocolVersion: '2025-06-18' } })}\n\n`,
+	},
+])(
+	'a reply the SDK would ignore ($name) does not end the setup read',
+	{ timeout: 5_000 },
+	async ({ event }) => {
+		serveInitialize(async () => openSse(event));
+
+		const result = await elapsed(connect(mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS })));
+
+		expect(result.error?.message).toBe('MCP server "fake" did not answer initialize within 200 ms');
+	},
+);
+
+test('keeps events before the reply in order and drops the rest of an open stream', async () => {
+	const log = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', data: 'x' } })}\n\n`;
+	const reply = `id: 7\ndata: ${initializeResult(0)}\n\n`;
+
+	serveInitialize(async () => openSse(`${log}: comment\n\n${reply}data: later\n\n`));
+
+	const response = await mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS })(
+		'https://fake.test/mcp',
+		initializeRequest,
+	);
+
+	const text = await response.text();
+
+	expect(text).toBe(`${log}: comment\n\n${reply}`);
+});
+
+test('finds the reply wherever the stream splits, CRLF framing included', async () => {
+	const stream = `: hi\r\n\r\nevent: message\r\ndata: ${initializeResult(0)}\r\n\r\n`;
+	const bytes = new TextEncoder().encode(stream);
+	const fetch = mcpSetupFetch({ server: 'fake', timeoutMs: TIMEOUT_MS });
+
+	for (let split = 1; split < bytes.length; split++) {
+		serveInitialize(async () => {
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(bytes.slice(0, split));
+					controller.enqueue(bytes.slice(split));
+				},
+			});
+
+			return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+		});
+
+		const response = await fetch('https://fake.test/mcp', initializeRequest);
+		const text = await response.text();
+
+		expect(text).toBe(stream);
+	}
+});
