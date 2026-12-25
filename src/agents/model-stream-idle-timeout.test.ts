@@ -24,49 +24,74 @@ type Script = {
 	chunks?: [number, string][];
 	/** What happens after the last chunk. `hang` never sends headers. */
 	end?: 'close' | 'stall' | 'drop' | 'hang';
+	/** Fail on abort with the signal's reason (undici) or a plain `AbortError`. */
+	abortWith?: 'reason' | 'plain';
 };
 
 /**
- * A fetch whose body follows `script` on the (fake) clock and, like undici,
- * errors the body with the signal's reason when the request is aborted.
+ * A fetch whose body follows `script` on the (fake) clock. Like undici, an
+ * abort rejects the pending response and errors the body synchronously,
+ * inside the abort listener.
  */
-function scriptedFetch({ chunks = [], end = 'close' }: Script) {
+function scriptedFetch({ chunks = [], end = 'close', abortWith = 'reason' }: Script) {
 	const signals: AbortSignal[] = [];
 
-	const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+	const fetch = vi.fn<typeof globalThis.fetch>((_input, init) => {
 		const signal = init?.signal ?? new AbortController().signal;
+
+		const failure = () =>
+			abortWith === 'plain' ? new DOMException('aborted', 'AbortError') : signal.reason;
+
+		let fail: (error: Error) => void = () => {};
+
 		signals.push(signal);
+		signal.addEventListener('abort', () => fail(failure()), { once: true });
 
-		const aborted = new Promise<never>((_, reject) => {
-			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-		});
-
-		aborted.catch(() => {});
-
-		if (end === 'hang') return aborted;
+		if (end === 'hang') {
+			return new Promise<Response>((_, reject) => {
+				fail = reject;
+			});
+		}
 
 		let index = 0;
+		let wake: () => void = () => {};
 
 		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				fail = (error) => {
+					controller.error(error);
+					wake();
+				};
+			},
 			async pull(controller) {
 				const next = chunks[index++];
 
 				if (next) {
 					const [wait, chunk] = next;
 
-					if (wait) await Promise.race([new Promise((r) => setTimeout(r, wait)), aborted]);
-					controller.enqueue(enc.encode(chunk));
+					if (wait) {
+						await new Promise<void>((resolve) => {
+							wake = resolve;
+							setTimeout(resolve, wait);
+						});
+					}
+
+					if (!signal.aborted) controller.enqueue(enc.encode(chunk));
 				} else if (end === 'close') {
 					controller.close();
 				} else if (end === 'drop') {
 					controller.error(new TypeError('terminated'));
 				} else {
-					await aborted;
+					await new Promise<void>((resolve) => {
+						wake = resolve;
+					});
 				}
 			},
 		});
 
-		return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+		return Promise.resolve(
+			new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+		);
 	});
 
 	return { fetch, signals };
@@ -152,6 +177,38 @@ describe('idleTimeoutFetch', () => {
 			expect(readAll(response)).rejects.toBeInstanceOf(ModelStreamIdleTimeoutError),
 			vi.advanceTimersByTimeAsync(N),
 		]);
+	});
+
+	test('reports the timeout when the fetch fails with a plain AbortError on abort', async () => {
+		const inner = scriptedFetch({ end: 'hang', abortWith: 'plain' });
+
+		await Promise.all([
+			expect(idleTimeoutFetch({ fetch: inner.fetch })('https://x.test')).rejects.toBeInstanceOf(
+				ModelStreamIdleTimeoutError,
+			),
+			vi.advanceTimersByTimeAsync(N),
+		]);
+	});
+
+	test('reports the timeout when the body fails with a plain AbortError on abort', async () => {
+		const inner = scriptedFetch({ chunks: [[0, 'a']], end: 'stall', abortWith: 'plain' });
+		const response = await idleTimeoutFetch({ fetch: inner.fetch })('https://x.test');
+
+		await Promise.all([
+			expect(readAll(response)).rejects.toBeInstanceOf(ModelStreamIdleTimeoutError),
+			vi.advanceTimersByTimeAsync(N),
+		]);
+	});
+
+	test('starts no idle timer for a body nobody reads', async () => {
+		const inner = scriptedFetch({ end: 'stall' });
+
+		await idleTimeoutFetch({ fetch: inner.fetch })('https://x.test');
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(N);
+		expect(inner.signals[0]?.aborted).toBe(false);
 	});
 
 	test('keeps a ten-minute stream of slow deltas', async () => {

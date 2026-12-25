@@ -28,8 +28,10 @@ export class ModelStreamIdleTimeoutError extends Error {
 
 /**
  * Rejects with `ModelStreamIdleTimeoutError` and calls `onTimeout` when
- * `promise` does not settle within `idleMs`. A late rejection of `promise`
- * stays handled because `Promise.race` subscribes to it.
+ * `promise` does not settle within `idleMs`. It rejects before `onTimeout`
+ * aborts the request: a fetch that rejects inside its abort listener would
+ * otherwise win the race with its own `AbortError`. A late rejection of
+ * `promise` stays handled because `Promise.race` subscribes to it.
  */
 async function withinIdle<T>({
 	promise,
@@ -46,8 +48,8 @@ async function withinIdle<T>({
 		timer = setTimeout(() => {
 			const error = new ModelStreamIdleTimeoutError(idleMs);
 
-			onTimeout(error);
 			reject(error);
+			onTimeout(error);
 		}, idleMs);
 	});
 
@@ -60,8 +62,9 @@ async function withinIdle<T>({
 
 /**
  * Re-streams `body`, failing it when one upstream read waits longer than
- * `idleMs`. The timer runs only while a read is pending, so a slow consumer
- * never counts as provider silence.
+ * `idleMs`. With a high-water mark of 0 it reads upstream only while the
+ * consumer waits, so a slow or absent consumer never counts as provider
+ * silence and an unread body holds no timer.
  */
 function idleBoundedBody({
 	body,
@@ -75,33 +78,41 @@ function idleBoundedBody({
 	const reader = body.getReader();
 	let settled = false;
 
-	return new ReadableStream<Uint8Array>({
-		async pull(controller) {
-			try {
-				const chunk = await withinIdle({ promise: reader.read(), idleMs, onTimeout: abort });
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				try {
+					const chunk = await withinIdle({ promise: reader.read(), idleMs, onTimeout: abort });
 
-				if (settled) return;
+					if (settled) return;
 
-				if (chunk.done) {
+					if (chunk.done) {
+						settled = true;
+						controller.close();
+					} else {
+						controller.enqueue(chunk.value);
+					}
+				} catch (error) {
+					if (settled) return;
 					settled = true;
-					controller.close();
-				} else {
-					controller.enqueue(chunk.value);
+					reader.cancel(error).catch(() => {});
+					controller.error(error);
 				}
-			} catch (error) {
-				if (settled) return;
+			},
+			// Cancel before aborting: undici errors the body synchronously on
+			// abort, and cancelling an errored stream rejects.
+			cancel() {
 				settled = true;
-				reader.cancel(error).catch(() => {});
-				controller.error(error);
-			}
-		},
-		cancel() {
-			settled = true;
-			abort();
 
-			return reader.cancel();
+				const cancelled = reader.cancel().catch(() => {});
+
+				abort();
+
+				return cancelled;
+			},
 		},
-	});
+		{ highWaterMark: 0 },
+	);
 }
 
 /**
