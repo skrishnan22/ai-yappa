@@ -2,6 +2,7 @@ import {
 	DaytonaFileNotFoundError,
 	DaytonaNotFoundError,
 	DaytonaProcessExecutionTimeoutError,
+	Image,
 	SandboxClass,
 	SandboxState,
 	SnapshotState,
@@ -14,6 +15,7 @@ import {
 	assertContainer,
 	CONTAINER_AUTO_ARCHIVE_MINUTES,
 	CONTAINER_AUTO_STOP_MINUTES,
+	CONTAINER_IMAGE_COMMANDS,
 	CONTAINER_RESOURCES,
 	CONTAINER_SNAPSHOT_NAME,
 	createContainerSandbox,
@@ -245,6 +247,21 @@ describe('daytona factory', () => {
 	});
 });
 
+describe('container image', () => {
+	test('names the snapshot after the image it builds', () => {
+		// Daytona builds a snapshot name once, so a new image needs a new name.
+		expect({ name: CONTAINER_SNAPSHOT_NAME, commands: CONTAINER_IMAGE_COMMANDS }).toEqual({
+			name: 'slack-agent-container-v3',
+			commands: [
+				'RUN apt-get update && apt-get install -y git build-essential python3 ripgrep && rm -rf /var/lib/apt/lists/*',
+				'RUN corepack enable',
+				'RUN mkdir -p /workspace',
+				'WORKDIR /workspace',
+			],
+		});
+	});
+});
+
 describe('container lease', () => {
 	function createFakeClient(
 		overrides: Partial<Omit<DaytonaClientLike, 'snapshot'>> & {
@@ -320,6 +337,10 @@ describe('container lease', () => {
 				resources: CONTAINER_RESOURCES,
 			}),
 		]);
+		const image = snapshots[0]?.image;
+		expect(image instanceof Image && image.dockerfile).toMatch(
+			/^FROM node:22-bookworm\n[\s\S]*apt-get install -y [^\n]*\bripgrep\b/,
+		);
 		expect(created).toEqual([
 			expect.objectContaining({
 				name: expectedName,
