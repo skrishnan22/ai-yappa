@@ -1,36 +1,26 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, test } from 'vitest';
-import { type CodexAuthStorage, CodexAuthService } from './codex-auth.ts';
+import { CodexAuthService } from './codex-auth.ts';
 import { DurableCredentialStore } from './durable-credential-store.ts';
-import { nodeSqlStorage } from './node-sql-storage.ts';
+import { nodeSqlStorage, seedCodexCredential, testStorage } from './node-sql-storage.ts';
 import { sqlPendingLogin } from './pending-login.ts';
 import { sqlCredentialRecords } from './sql-credential-records.ts';
 
 const credentialKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-
-function sqlStorage(db: DatabaseSync): CodexAuthStorage {
-	const sql = nodeSqlStorage(db);
-
-	return {
-		credentials: sqlCredentialRecords(sql),
-		pendingLogin: sqlPendingLogin(sql),
-		alarm: { set: async () => {}, clear: async () => {} },
-	};
-}
 
 describe('sqlCredentialRecords', () => {
 	test('a fresh instance over the same SQLite storage reads the seeded credential', async () => {
 		const db = new DatabaseSync(':memory:');
 		const expires = Date.now() + 60 * 60 * 1000;
 
-		await new CodexAuthService(sqlStorage(db), credentialKey).seed({
+		await seedCodexCredential(testStorage(db).credentials, credentialKey, {
 			access: 'access-1',
 			refresh: 'refresh-1',
 			expires,
 			accountId: 'account-1',
 		});
 
-		const storage = sqlStorage(db);
+		const storage = testStorage(db);
 		const store = new DurableCredentialStore(storage.credentials, credentialKey);
 		const service = new CodexAuthService(storage, credentialKey);
 

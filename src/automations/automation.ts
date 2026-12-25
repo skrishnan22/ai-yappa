@@ -1,12 +1,20 @@
 import type { Schedule } from './schedule.ts';
 
-export type AutomationKind = 'agent' | 'reminder';
+export const AUTOMATION_KINDS = ['agent', 'reminder'] as const;
 
-export type AutomationScope = 'personal' | 'channel';
+export type AutomationKind = (typeof AUTOMATION_KINDS)[number];
 
-export type AutomationStatus = 'active' | 'paused' | 'blocked' | 'completed' | 'deleted';
+export const AUTOMATION_SCOPES = ['personal', 'channel'] as const;
 
-export type RunStatus = 'claimed' | 'dispatched' | 'posted' | 'failed' | 'succeeded';
+export type AutomationScope = (typeof AUTOMATION_SCOPES)[number];
+
+export const AUTOMATION_STATUSES = ['active', 'paused', 'blocked', 'completed', 'deleted'] as const;
+
+export type AutomationStatus = (typeof AUTOMATION_STATUSES)[number];
+
+export const RUN_STATUSES = ['claimed', 'dispatched', 'posted', 'failed', 'succeeded'] as const;
+
+export type RunStatus = (typeof RUN_STATUSES)[number];
 
 // What the model or the modal chooses. Code resolves the owner, destination
 // and repo access, and validates every field, before anything is stored.

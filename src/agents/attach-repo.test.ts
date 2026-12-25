@@ -39,9 +39,10 @@ describe('attach_repo', () => {
 			'https://github.com/acme/api',
 			'https://github.com/acme/api.git',
 		]) {
-			const { tool, attached } = setup();
+			const { tool, attached, list } = setup();
 			await run(tool, input);
 			expect(attached).toEqual(['https://github.com/acme/api.git']);
+			expect(list).not.toHaveBeenCalled();
 		}
 	});
 
@@ -69,14 +70,6 @@ describe('attach_repo', () => {
 		const { tool } = setup(['acme-inc/api', 'acme/web']);
 
 		await expect(run(tool, 'acme/api')).rejects.toThrow(/Closest it can access: acme-inc\/api\.$/);
-	});
-
-	test('checks a hit without listing the installation', async () => {
-		const { tool, attached, list } = setup();
-
-		await run(tool, 'acme/web');
-		expect(attached).toEqual(['https://github.com/acme/web.git']);
-		expect(list).not.toHaveBeenCalled();
 	});
 
 	test('refuses a non-GitHub value without a lookup', async () => {

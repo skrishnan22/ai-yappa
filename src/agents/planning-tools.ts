@@ -17,7 +17,15 @@ const wordingEntries = {
 	choices: v.optional(choicesSchema),
 };
 
-export function planningTools(args: {
+export function planningTools({
+	conversationId,
+	channelId,
+	threadTs,
+	token,
+	store,
+	now = () => new Date(),
+	newId = () => crypto.randomUUID(),
+}: {
 	conversationId: string;
 	channelId: string;
 	threadTs: string;
@@ -26,14 +34,13 @@ export function planningTools(args: {
 	now?: () => Date;
 	newId?: () => string;
 }): ToolDefinition[] {
-	const { conversationId, channelId, threadTs, token, store } = args;
-	const now = args.now ?? (() => new Date());
-	const newId = args.newId ?? (() => crypto.randomUUID());
-
-	async function findCard(cardId: string): Promise<Card | undefined> {
+	async function findCard(cardId: string): Promise<Card> {
 		const cards = await store.log.listCards(conversationId);
+		const found = cards.find((card) => card.latest.cardId === cardId);
 
-		return cards.find((card) => card.latest.cardId === cardId);
+		if (!found) throw new Error(`Saved card ${cardId} was not found.`);
+
+		return found;
 	}
 
 	return [
@@ -78,7 +85,7 @@ export function planningTools(args: {
 
 					const card = await findCard(cardId);
 
-					return { output: { label: card?.label ?? null, cardId, posted: false, ts: null } };
+					return { output: { label: card.label, cardId, posted: false, ts: null } };
 				}
 
 				// Posted before it is saved: a saved card whose post failed would stay
@@ -108,11 +115,11 @@ export function planningTools(args: {
 				const card = await findCard(cardId);
 
 				// A concurrent ask took the label this card was drawn with.
-				if (card && ts && card.label !== label) {
+				if (ts && card.label !== label) {
 					await redrawCard(card.latest, { log: store.log, slack });
 				}
 
-				return { output: { label: card?.label ?? label, cardId, posted: true, ts } };
+				return { output: { label: card.label, cardId, posted: true, ts } };
 			},
 		}),
 		defineTool({

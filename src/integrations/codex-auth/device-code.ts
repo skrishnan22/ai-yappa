@@ -1,14 +1,13 @@
 import type { OAuthCredential } from '@earendil-works/pi-ai';
 import { decodeJwt } from 'jose';
 import * as v from 'valibot';
-import type { JsonValue } from '../../json.ts';
 
-// OpenAI's device-code login for the Codex CLI's public client, as pi 0.86
+// OpenAI's device-code login for the Codex CLI's public client, as pi
 // implements it in `auth/oauth/openai-codex.js` and `device-code.js`. pi keeps
 // those helpers module-private and polls in-process, so `CodexAuth` drives the
 // same requests one poll per Durable Object alarm.
 
-export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 
 const AUTH_BASE_URL = 'https://auth.openai.com';
 
@@ -36,9 +35,13 @@ const deviceCodeSchema = v.looseObject({
 
 const approvalSchema = v.looseObject({ authorization_code: nonEmpty, code_verifier: nonEmpty });
 
-const errorCodeSchema = v.looseObject({
-	error: v.union([v.string(), v.looseObject({ code: v.string() })]),
-});
+const errorCodeSchema = v.pipe(
+	v.string(),
+	v.parseJson(),
+	v.looseObject({
+		error: v.union([v.string(), v.looseObject({ code: v.string() })]),
+	}),
+);
 
 const tokenSchema = v.looseObject({
 	access_token: nonEmpty,
@@ -92,7 +95,7 @@ export async function requestDeviceCode(): Promise<DeviceCode> {
 
 // `interval` is seconds, and OpenAI sometimes sends it as a string.
 function pollIntervalMs(interval: number | string | undefined): number {
-	const seconds = Number(interval ?? Number.NaN);
+	const seconds = Number(interval);
 
 	if (!Number.isFinite(seconds) || seconds < 0) return DEFAULT_INTERVAL_MS;
 
@@ -144,17 +147,12 @@ export async function pollDeviceCode(code: DeviceCode): Promise<DevicePoll> {
 }
 
 function deviceErrorCode(text: string): string | undefined {
-	try {
-		const body: JsonValue = JSON.parse(text);
-		const parsed = v.safeParse(errorCodeSchema, body);
+	const parsed = v.safeParse(errorCodeSchema, text);
 
-		if (!parsed.success) return undefined;
-		const { error } = parsed.output;
+	if (!parsed.success) return undefined;
+	const { error } = parsed.output;
 
-		return v.is(v.string(), error) ? error : error.code;
-	} catch {
-		return undefined;
-	}
+	return v.is(v.string(), error) ? error : error.code;
 }
 
 export async function exchangeDeviceCode(

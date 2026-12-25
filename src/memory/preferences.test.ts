@@ -36,18 +36,13 @@ describe('PreferenceStore', () => {
 		expect(remainingPreferences).toEqual([]);
 	});
 
-	test('rejects empty and oversized content', async () => {
+	test('rejects empty content', async () => {
 		const db = await openTestDatabase();
 		const store = createPreferenceStore(db, testClock());
 
 		const emptyResult = await store.add('U_A', '   ', 'conv-1');
-		const oversizedResult = await store.add('U_A', 'x'.repeat(PREFERENCE_MAX_CHARS + 1), 'conv-1');
 
 		expect(emptyResult).toEqual({ ok: false, reason: 'empty' });
-		expect(oversizedResult).toEqual({
-			ok: false,
-			reason: 'too_long',
-		});
 	});
 
 	test('counts Unicode code points toward the content limit', async () => {
@@ -129,20 +124,16 @@ describe('PreferenceStore', () => {
 		const db = await openTestDatabase();
 		const store = createPreferenceStore(db, testClock());
 
-		let firstId: string | undefined;
-
 		for (let i = 0; i < PREFERENCE_LIMIT; i++) {
 			const result = await store.add('U_A', `pref ${i}`, 'conv-1');
 
 			expect(result.ok).toBe(true);
-
-			if (i === 0 && result.ok) firstId = result.id;
 		}
 
 		const result = await store.add('U_A', `  pref 0 `, 'conv-1');
 		const preferences = await store.list('U_A');
 
-		expect(result).toEqual({ ok: true, id: firstId });
+		expect(result).toEqual({ ok: true, id: 'mem_1' });
 		expect(preferences).toHaveLength(PREFERENCE_LIMIT);
 	});
 

@@ -28,9 +28,7 @@ export function createPlanningStartup(): FlueInstrumentation {
 
 			if (start) await start();
 
-			const result = await next();
-
-			return result;
+			return next();
 		},
 		dispose() {
 			planningStarts.clear();
@@ -38,13 +36,12 @@ export function createPlanningStartup(): FlueInstrumentation {
 	};
 }
 
-const activateSkillArgsSchema = v.object({ name: v.string() });
+const activateSkillArgsSchema = v.object({ name: v.literal(PLANNING_SKILL) });
 
 export function isPlanningActivation(event: FlueObservation): boolean {
 	return (
 		event.type === 'tool_start' &&
 		event.toolName === 'activate_skill' &&
-		v.is(activateSkillArgsSchema, event.args) &&
-		event.args.name === PLANNING_SKILL
+		v.is(activateSkillArgsSchema, event.args)
 	);
 }

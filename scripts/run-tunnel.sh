@@ -37,8 +37,6 @@ fi
 if [ -z "$HOSTNAME" ]; then
 	echo "TUNNEL_HOSTNAME is unset. Binding the free assigned domain."
 	echo "Run pnpm run tunnel:setup afterward so Slack gets the exact URL."
-	run_tunnel 'https://'
-	exit $?
 fi
 
 run_tunnel "https://${HOSTNAME}"

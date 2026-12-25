@@ -37,7 +37,7 @@ export async function notifyPaused({
 	const justPaused =
 		automation?.status === 'paused' && automation.consecutiveFailures === PAUSE_AFTER_FAILURES;
 
-	if (!automation || !slack || !justPaused) return;
+	if (!slack || !justPaused) return;
 
 	await notifyOwner({
 		slack,

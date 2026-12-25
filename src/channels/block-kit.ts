@@ -85,3 +85,8 @@ export function escapeMrkdwn(value: string): string {
 export function clip(value: string, max: number): string {
 	return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
+
+// Rendered in the viewer's time zone; the fallback is for clients without it.
+export function slackDate(ms: number): string {
+	return `<!date^${Math.floor(ms / 1000)}^{date_short_pretty} at {time}|${new Date(ms).toISOString()}>`;
+}

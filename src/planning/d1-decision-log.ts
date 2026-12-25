@@ -119,59 +119,44 @@ function readRevision(raw: JsonObject): CardRevision {
 }
 
 export function createD1PlanningStore(db: D1Database): PlanningStore {
-	async function latest(cardId: string) {
-		const { results } = await db.prepare(SQL.latest).bind(cardId).all();
+	// Returns the row this statement inserted: re-reading the latest could
+	// return a later writer's revision.
+	async function firstRevision(statement: D1Statement): Promise<CardRevision | undefined> {
+		const { results } = await statement.all();
 		const [row] = results;
 
 		return row ? readRevision(row) : undefined;
 	}
 
-	// Returns the row this statement inserted: re-reading the latest could
-	// return a later writer's revision. A concurrent writer that took the next
-	// revision number collides on the primary key; that is a lost race, not an error.
-	async function insertNext(statement: D1Statement) {
-		try {
-			const { results } = await statement.all();
-			const [row] = results;
-
-			return row ? readRevision(row) : undefined;
-		} catch (error) {
-			if (error instanceof Error && /UNIQUE|PRIMARY KEY/.test(error.message)) return undefined;
-
-			throw error;
-		}
-	}
-
 	return {
 		log: {
 			async ask(card) {
-				const { results } = await db
-					.prepare(SQL.insertRevision)
-					.bind(
-						card.cardId,
-						card.conversationId,
-						card.channelId,
-						card.threadTs,
-						card.messageTs ?? null,
-						card.question,
-						card.context ?? null,
-						card.recommendation,
-						choicesColumn(card),
-						card.createdAt,
-					)
-					.all();
+				const revision = await firstRevision(
+					db
+						.prepare(SQL.insertRevision)
+						.bind(
+							card.cardId,
+							card.conversationId,
+							card.channelId,
+							card.threadTs,
+							card.messageTs ?? null,
+							card.question,
+							card.context ?? null,
+							card.recommendation,
+							choicesColumn(card),
+							card.createdAt,
+						),
+				);
 
-				const [row] = results;
-
-				if (!row) {
+				if (!revision) {
 					throw new Error(
 						'A decision card is still open. Decide or reword it before asking another question.',
 					);
 				}
 
-				return readRevision(row);
+				return revision;
 			},
-			latest,
+			latest: (cardId) => firstRevision(db.prepare(SQL.latest).bind(cardId)),
 			async decide({ cardId, revision, decision }) {
 				const { meta } = await db
 					.prepare(SQL.decide)
@@ -190,9 +175,9 @@ export function createD1PlanningStore(db: D1Database): PlanningStore {
 				return meta.changes === 1;
 			},
 			reopen: ({ cardId, revision, createdAt }) =>
-				insertNext(db.prepare(SQL.reopen).bind(cardId, createdAt, revision)),
+				firstRevision(db.prepare(SQL.reopen).bind(cardId, createdAt, revision)),
 			reword: ({ cardId, createdAt, ...wording }) =>
-				insertNext(
+				firstRevision(
 					db
 						.prepare(SQL.reword)
 						.bind(

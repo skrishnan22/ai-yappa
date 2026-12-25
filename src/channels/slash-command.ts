@@ -1,6 +1,6 @@
 import type { SlackSlashCommandPayload } from '@flue/slack';
 import * as v from 'valibot';
-import { modelSpecifier } from '../agents/model-choice.ts';
+import { modelSpecifier, THINKING_LEVELS } from '../agents/model-choice.ts';
 import { openAICodexModelSpecifier } from '../agents/openai-codex-route.ts';
 import { openCodeGoModelSpecifier } from '../agents/opencode-go-catalog.ts';
 import { isCodexAdmin, modelAliases } from '../config.ts';
@@ -11,8 +11,9 @@ import type {
 	CodexDisconnectResult,
 } from '../integrations/codex-auth/codex-auth.ts';
 import { errorMessage } from '../json.ts';
+import { slackDate } from './block-kit.ts';
 
-export const SLASH_COMMAND = '/aiyappa';
+const SLASH_COMMAND = '/aiyappa';
 
 const USAGE = 'Usage: `/aiyappa openai connect|status|disconnect` or `/aiyappa models`';
 
@@ -22,7 +23,7 @@ const subcommandSchema = v.picklist(['connect', 'status', 'disconnect']);
 // from posting anywhere but Slack.
 const responseUrlSchema = v.pipe(v.string(), v.url(), v.startsWith('https://hooks.slack.com/'));
 
-export type SlashCommandReply = { response_type: 'ephemeral'; text: string };
+type SlashCommandReply = { response_type: 'ephemeral'; text: string };
 
 /**
  * `/aiyappa models` lists the Model Choice aliases (ADR 0021).
@@ -148,7 +149,7 @@ function modelsText(chatgptConnected: boolean): string {
 		: `ChatGPT is not connected, so ChatGPT models are unavailable. Without \`$model:\`, Coworker uses \`${openCodeGoModelSpecifier}\`.`;
 
 	return [
-		'Start a thread with `$model:&lt;name&gt;` and `$effort:low|medium|high` anywhere in the mention:',
+		`Start a thread with \`$model:&lt;name&gt;\` and \`$effort:${THINKING_LEVELS.join('|')}\` anywhere in the mention:`,
 		...lines,
 		fallback,
 	].join('\n');
@@ -187,9 +188,4 @@ function disconnectText(result: CodexDisconnectResult): string {
 			return _exhaustive;
 		}
 	}
-}
-
-// Rendered in the viewer's time zone; the fallback is for clients without it.
-function slackDate(ms: number): string {
-	return `<!date^${Math.floor(ms / 1000)}^{date_short_pretty} at {time}|${new Date(ms).toISOString()}>`;
 }

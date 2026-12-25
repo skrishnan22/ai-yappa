@@ -12,11 +12,11 @@ import { init } from '@flue/runtime';
 import { sqlite, start } from '@flue/runtime/node';
 import { afterEach, expect, test, vi } from 'vitest';
 import { INTEGRATION_CATALOG } from '../integrations/mcp-catalog.ts';
-import { createArtifactStore, type ArtifactBucket } from '../visuals/artifact-store.ts';
+import { memoryBucket } from '../testing/artifact-bucket.ts';
+import { createArtifactStore } from '../visuals/artifact-store.ts';
 import { setVisualRuntime } from '../visuals/visual-runtime.ts';
 import type { RenderVisual } from '../visuals/visual-tools.ts';
 import { Coworker } from './coworker.ts';
-import { coworkerModel } from './model-choice.ts';
 
 const { screenshot } = vi.hoisted(() => ({
 	screenshot: vi.fn<(options: { type: string }) => Promise<Uint8Array>>(),
@@ -40,28 +40,6 @@ const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
 const JPEG = new Uint8Array([255, 216, 255, 224, 4, 5, 6]);
 
 const RENDER_PREVIEW = new Uint8Array([255, 216, 255, 224, 7, 8, 9]);
-
-function memoryBucket(): ArtifactBucket {
-	const objects = new Map<string, { value: Uint8Array; customMetadata: Record<string, string> }>();
-
-	return {
-		async put(key, value, options) {
-			objects.set(key, { value, customMetadata: options.customMetadata });
-
-			return { key };
-		},
-		async get(key) {
-			const object = objects.get(key);
-
-			if (!object) return null;
-
-			return {
-				arrayBuffer: async () => object.value.slice().buffer,
-				customMetadata: object.customMetadata,
-			};
-		},
-	};
-}
 
 function lastToolResult(context: TranscriptContext) {
 	const last = context.messages.at(-1);
@@ -149,15 +127,11 @@ test.each([
 			artifacts: createArtifactStore(memoryBucket()),
 		});
 
-		const choice = modelId ? { model: { provider: 'opencode-go' as const, modelId } } : undefined;
-
-		const [provider, defaultId] = coworkerModel(undefined, false).specifier.split('/');
+		const choice = { model: { provider: 'opencode-go' as const, modelId } };
 
 		const model = fauxProvider({
-			provider,
-			models: [
-				{ id: modelId ?? defaultId ?? 'test', input: seesImages ? ['text', 'image'] : ['text'] },
-			],
+			provider: 'opencode-go',
+			models: [{ id: modelId, input: seesImages ? ['text', 'image'] : ['text'] }],
 		});
 
 		const directory = await mkdtemp(join(tmpdir(), 'coworker-visuals-'));
@@ -211,7 +185,7 @@ test.each([
 				db: sqlite(join(directory, 'flue.db')),
 				providers: [model.provider],
 			});
-			const agent = init(Coworker, { id: `visuals-${modelId ?? 'default'}` });
+			const agent = init(Coworker, { id: `visuals-${modelId}` });
 
 			const receipt = await agent.dispatch({
 				message: 'Draw the flow and show me example.com',

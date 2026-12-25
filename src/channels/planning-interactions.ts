@@ -5,6 +5,7 @@ import type {
 	SlackViewSubmissionPayload,
 } from '@flue/slack';
 import {
+	answerText,
 	DECIDE_ACTION,
 	DECIDE_CALLBACK,
 	decideModal,
@@ -12,9 +13,8 @@ import {
 	parseDecideValue,
 	parseReopenValue,
 	REOPEN_ACTION,
-	type DecideSubmission,
 } from '../planning/card-blocks.ts';
-import type { CardRevision, PlanningStore } from '../planning/decision-log.ts';
+import type { CardRevision, Decision, PlanningStore } from '../planning/decision-log.ts';
 import { redrawCard } from '../planning/redraw-card.ts';
 import { errorMessage } from '../json.ts';
 import type { SlackBotClient } from './slack-reply.ts';
@@ -126,19 +126,13 @@ async function onReopenClick(
 
 	// A stale button (the card moved on since it was drawn) reopens nothing;
 	// the redraw shows the current card instead.
-	const reopened = await deps.store.log.reopen({
+	await deps.store.log.reopen({
 		cardId: shown.cardId,
 		revision: shown.revision,
 		createdAt: deps.now().toISOString(),
 	});
 
-	if (!reopened) {
-		await deps.defer(redraw(latest, deps));
-
-		return;
-	}
-
-	await deps.defer(redraw(reopened, deps));
+	await deps.defer(redraw(latest, deps));
 }
 
 async function onDecideSubmission(
@@ -164,17 +158,19 @@ async function onDecideSubmission(
 		return reasoningError(CARD_CHANGED);
 	}
 
+	const decision: Decision = {
+		choiceId: submission.choiceId,
+		customAnswer: submission.customAnswer,
+		reasoning: submission.reasoning,
+		decidedBy: payload.user.id,
+		decidedByName: payload.user.name ?? payload.user.username ?? payload.user.id,
+		decidedAt: deps.now().toISOString(),
+	};
+
 	const decided = await deps.store.log.decide({
 		cardId: submission.cardId,
 		revision: submission.revision,
-		decision: {
-			choiceId: submission.choiceId,
-			customAnswer: submission.customAnswer,
-			reasoning: submission.reasoning,
-			decidedBy: payload.user.id,
-			decidedByName: payload.user.name ?? payload.user.username ?? payload.user.id,
-			decidedAt: deps.now().toISOString(),
-		},
+		decision,
 	});
 
 	if (!decided) {
@@ -191,7 +187,7 @@ async function onDecideSubmission(
 				type: 'planning.decision',
 				eventId: `planning-decide:${submission.cardId}:${submission.revision}`,
 				userId: payload.user.id,
-				body: decisionBody(latest, submission, payload.user.id),
+				body: decisionBody(latest, decision),
 			}),
 		),
 	]);
@@ -231,19 +227,12 @@ async function redraw(revision: CardRevision, deps: PlanningInteractionDeps): Pr
 
 // Dispatch bodies are model prompts: user and model text is quoted as-is.
 // Built from what was submitted, not re-read, so a later reopen cannot blank the answer.
-function decisionBody(
-	revision: CardRevision,
-	submission: DecideSubmission,
-	userId: string,
-): string {
-	const answer =
-		submission.customAnswer ??
-		revision.choices?.find((choice) => choice.id === submission.choiceId)?.label ??
-		'';
+function decisionBody(revision: CardRevision, decision: Decision): string {
+	const answer = answerText({ ...revision, decision }) ?? '';
 
 	return [
-		`<@${userId}> decided ${revision.cardId} "${revision.question}": ${answer}`,
-		submission.reasoning ? `. Reasoning: "${submission.reasoning}"` : '',
+		`<@${decision.decidedBy}> decided ${revision.cardId} "${revision.question}": ${answer}`,
+		decision.reasoning ? `. Reasoning: "${decision.reasoning}"` : '',
 		revision.revision > 1 ? '. This answer supersedes any earlier answer for this question' : '',
 		'. This is their decision; do not replace it.',
 		' Call list_decisions and compare this answer with the latest answers for the other cards.',

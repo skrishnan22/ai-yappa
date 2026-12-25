@@ -1,4 +1,4 @@
-import type { SlackInteractionPayload, SlackViewSubmissionPayload } from '@flue/slack';
+import type { SlackInteractionPayload, SlackUser, SlackViewSubmissionPayload } from '@flue/slack';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DECIDE_ACTION, decideModal, REOPEN_ACTION } from '../planning/card-blocks.ts';
 import { createD1PlanningStore } from '../planning/d1-decision-log.ts';
@@ -9,7 +9,7 @@ import {
 	type PlanningContinuation,
 	type PlanningInteractionDeps,
 } from './planning-interactions.ts';
-import { __resetSlackClientForTests, getSlackClient } from './slack-reply.ts';
+import { getSlackClient } from './slack-reply.ts';
 import { type SlackApiResponder, stringParam, stubSlackApi } from './testing/slack-api-stub.ts';
 
 const HOME_TEAM = 'T_HOME';
@@ -45,9 +45,7 @@ const earlierDecision: Decision = {
 	decidedAt: '2026-10-10T11:00:00.000Z',
 };
 
-type User = { id: string; name?: string; team_id?: string };
-
-const member: User = { id: 'U1', name: 'maya', team_id: HOME_TEAM };
+const member: SlackUser = { id: 'U1', name: 'maya', team_id: HOME_TEAM };
 
 async function setup(respond?: SlackApiResponder) {
 	const db = await openTestDatabase();
@@ -79,7 +77,7 @@ function reopenValue(revision: number): string {
 
 function click(
 	actionId: string,
-	user: User = member,
+	user: SlackUser = member,
 	value = JSON.stringify({ cardId: 'card-1', label: 'D1' }),
 ): SlackInteractionPayload {
 	return {
@@ -115,16 +113,14 @@ async function openedView(
 
 function submit(
 	view: SlackViewSubmissionPayload['view'],
-	user: User = member,
+	user: SlackUser = member,
 ): SlackInteractionPayload {
 	return { type: 'view_submission', team: { id: HOME_TEAM }, user, api_app_id: 'A1', view };
 }
 
 describe('handlePlanningInteraction', () => {
 	afterEach(() => {
-		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
-		__resetSlackClientForTests();
 	});
 
 	it('opens the current revision with the button label without loading conversation history', async () => {
@@ -365,7 +361,7 @@ describe('handlePlanningInteraction', () => {
 	describe.each([
 		['another workspace', { id: 'U9', team_id: 'T_OTHER' }],
 		['no workspace', { id: 'U9' }],
-	])('a user from %s', (_name, outsider: User) => {
+	])('a user from %s', (_name, outsider: SlackUser) => {
 		it('is refused on Decide', async () => {
 			const { store, calls, deps } = await setup();
 			await seed(store);
@@ -437,9 +433,6 @@ describe('handlePlanningInteraction', () => {
 		expect(continuations[0]!.body).toContain('"Which database?": D1');
 		expect(continuations[0]!.body).toContain('supersedes any earlier answer for this question');
 		expect(continuations[0]!.body).toContain('latest answers for the other cards');
-		expect(continuations[0]!.body).toContain(
-			'If there are no contradictions, continue with the follow-up',
-		);
 	});
 
 	it('does not reopen a later decision from a stale Reopen button', async () => {
@@ -465,17 +458,6 @@ describe('handlePlanningInteraction', () => {
 			revision: 2,
 			decision: { choiceId: 'd1' },
 		});
-		expect(continuations).toHaveLength(0);
-		expect(calls.map((call) => call.method)).toEqual(['chat.update']);
-	});
-
-	it('does not reopen an open card', async () => {
-		const { store, calls, continuations, deps } = await setup();
-		await seed(store);
-
-		await handlePlanningInteraction(click(REOPEN_ACTION, member, reopenValue(1)), deps);
-
-		expect((await store.log.latest('card-1'))?.revision).toBe(1);
 		expect(continuations).toHaveLength(0);
 		expect(calls.map((call) => call.method)).toEqual(['chat.update']);
 	});

@@ -10,8 +10,9 @@ import {
 	input,
 	plain,
 	section,
+	slackDate,
 } from '../channels/block-kit.ts';
-import type { Card, CardRevision } from './decision-log.ts';
+import type { Card, CardRevision, Decision } from './decision-log.ts';
 
 export const DECIDE_ACTION = 'planning_decide';
 
@@ -57,7 +58,7 @@ export function answerText(revision: CardRevision): string | undefined {
 	return revision.choices?.find((choice) => choice.id === decision.choiceId)?.label;
 }
 
-export type CardRender = { text: string; blocks: KnownBlock[] };
+type CardRender = { text: string; blocks: KnownBlock[] };
 
 export function renderCard(card: Card): CardRender {
 	const { label, latest } = card;
@@ -86,7 +87,7 @@ export function renderCard(card: Card): CardRender {
 					[
 						`✅ *${escapeMrkdwn(answerText(latest) ?? '')}*`,
 						decision.reasoning && escapeMrkdwn(decision.reasoning),
-						`Decided by <@${decision.decidedBy}> ${slackDate(decision.decidedAt)}`,
+						`Decided by <@${decision.decidedBy}> ${slackDate(Date.parse(decision.decidedAt))}`,
 					]
 						.filter(Boolean)
 						.join('\n'),
@@ -154,13 +155,10 @@ export function decideModal({ latest, label }: Pick<Card, 'latest' | 'label'>): 
 	};
 }
 
-export type DecideSubmission = {
-	cardId: string;
-	revision: number;
-	choiceId?: string;
-	customAnswer?: string;
-	reasoning?: string;
-};
+export type DecideSubmission = { cardId: string; revision: number } & Pick<
+	Decision,
+	'choiceId' | 'customAnswer' | 'reasoning'
+>;
 
 const inputValueSchema = v.object({
 	value: v.nullish(v.string()),
@@ -168,7 +166,7 @@ const inputValueSchema = v.object({
 });
 
 const viewSchema = v.object({
-	private_metadata: v.string(),
+	private_metadata: shownRevisionSchema,
 	blocks: v.optional(v.array(v.object({ block_id: v.optional(v.string()) }))),
 	state: v.object({
 		values: v.record(v.string(), v.record(v.string(), inputValueSchema)),
@@ -182,11 +180,7 @@ export function parseDecideSubmission(
 ): { ok: true; submission: DecideSubmission } | { ok: false; errors: Record<string, string> } {
 	const parsedView = v.safeParse(viewSchema, view);
 
-	const metadata = parsedView.success
-		? parsed(shownRevisionSchema, parsedView.output.private_metadata)
-		: undefined;
-
-	if (!parsedView.success || !metadata) {
+	if (!parsedView.success) {
 		return { ok: false, errors: { reasoning: 'This decision could not be read. Try again.' } };
 	}
 
@@ -208,7 +202,7 @@ export function parseDecideSubmission(
 
 	return {
 		ok: true,
-		submission: { ...metadata, choiceId, customAnswer, reasoning },
+		submission: { ...parsedView.output.private_metadata, choiceId, customAnswer, reasoning },
 	};
 }
 
@@ -258,6 +252,14 @@ function packMessages(parts: string[]): string[] {
 	return messages;
 }
 
+function decidedAnswers(history: CardRevision[]): { answer: string; decidedBy: string }[] {
+	return history.toReversed().flatMap((earlier) => {
+		const answer = answerText(earlier);
+
+		return answer && earlier.decision ? [{ answer, decidedBy: earlier.decision.decidedBy }] : [];
+	});
+}
+
 function summaryEntry(card: Card): string {
 	const { latest } = card;
 	const lines = [`*${card.label}* ${escapeMrkdwn(latest.question)}`];
@@ -267,12 +269,8 @@ function summaryEntry(card: Card): string {
 		lines.push(`Decision: ${escapeMrkdwn(answer)} — <@${latest.decision.decidedBy}>`);
 	}
 
-	for (const earlier of card.history.toReversed()) {
-		const earlierAnswer = answerText(earlier);
-
-		if (earlierAnswer && earlier.decision) {
-			lines.push(`Earlier: ${escapeMrkdwn(earlierAnswer)} — <@${earlier.decision.decidedBy}>`);
-		}
+	for (const earlier of decidedAnswers(card.history)) {
+		lines.push(`Earlier: ${escapeMrkdwn(earlier.answer)} — <@${earlier.decidedBy}>`);
 	}
 
 	return lines.join('\n');
@@ -280,15 +278,7 @@ function summaryEntry(card: Card): string {
 
 // The most recent decided revision before the latest, for a reopened card.
 function previousAnswer(card: Card): { answer: string; decidedBy: string } | undefined {
-	if (card.latest.decision) return undefined;
-
-	for (const earlier of card.history.toReversed()) {
-		const answer = answerText(earlier);
-
-		if (answer && earlier.decision) return { answer, decidedBy: earlier.decision.decidedBy };
-	}
-
-	return undefined;
+	return card.latest.decision ? undefined : decidedAnswers(card.history)[0];
 }
 
 // Notifications and screen readers read this instead of the blocks.
@@ -305,9 +295,4 @@ function fallbackText({ label, latest }: Card): string {
 
 function choiceLetter(index: number): string {
 	return String.fromCharCode(65 + index);
-}
-
-// Rendered in the viewer's time zone; the fallback is for clients without it.
-function slackDate(iso: string): string {
-	return `<!date^${Math.floor(Date.parse(iso) / 1000)}^{date_short_pretty} at {time}|${iso}>`;
 }

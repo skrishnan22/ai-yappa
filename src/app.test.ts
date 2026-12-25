@@ -29,7 +29,7 @@ function signedRequest(secret: string, timestamp: string): Request {
 }
 
 describe('Slack HTTP boundary', () => {
-	test('validates bindings and uses the current signing secret per request', async () => {
+	test('uses the current signing secret per request', async () => {
 		const timestamp = Math.floor(Date.now() / 1000).toString();
 		const first = await app.fetch(signedRequest('first-secret', timestamp), env('first-secret'));
 		expect(first.status).toBe(200);

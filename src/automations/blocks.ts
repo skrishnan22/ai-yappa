@@ -25,12 +25,14 @@ export const AUTOMATION_MODAL = 'automation_modal';
 
 // Where a button was drawn, so its handler knows what to redraw: a run
 // header, the automation's card, or an ephemeral list or DM (reply in text).
-export type Surface = 'header' | 'card' | 'list';
+const SURFACES = ['header', 'card', 'list'] as const;
+
+export type Surface = (typeof SURFACES)[number];
 
 const buttonValueSchema = v.pipe(
 	v.string(),
 	v.parseJson(),
-	v.object({ id: v.string(), surface: v.picklist(['header', 'card', 'list']) }),
+	v.object({ id: v.string(), surface: v.picklist(SURFACES) }),
 );
 
 export function buttonValue(id: string, surface: Surface): string {

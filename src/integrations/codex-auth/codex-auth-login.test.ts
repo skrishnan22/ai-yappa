@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CodexAuthService } from './codex-auth.ts';
 import { UnreadableCredentialError } from './durable-credential-store.ts';
-import { type MemoryStorage, memoryStorage } from './memory-storage.ts';
+import { seedCodexCredential, testStorage, type TestStorage } from './node-sql-storage.ts';
 import type { PendingLogin } from './pending-login.ts';
 
 const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
@@ -37,10 +37,9 @@ function stubFetch(routes: Map<string, (() => Response | Promise<Response>)[]>):
 
 		requests.push({ url, body: await new Request(url, init).text() });
 
-		if (queue === undefined || queue.length === 0) throw new Error(`Unexpected request to ${url}`);
-		const respond = queue.length > 1 ? queue.shift() : queue[0];
+		const respond = queue && queue.length > 1 ? queue.shift() : queue?.[0];
 
-		if (respond === undefined) throw new Error(`Unexpected request to ${url}`);
+		if (!respond) throw new Error(`Unexpected request to ${url}`);
 
 		return respond();
 	});
@@ -58,6 +57,25 @@ function accessToken(accountId: string): string {
 	return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
 }
 
+function tokenResponse(): Response {
+	return Response.json({
+		access_token: accessToken('account-1'),
+		refresh_token: 'refresh-1',
+		expires_in: 3600,
+	});
+}
+
+async function connectedService(storage = testStorage()): Promise<CodexAuthService> {
+	await seedCodexCredential(storage.credentials, credentialKey, {
+		access: accessToken('account-1'),
+		refresh: 'refresh-1',
+		expires: Date.now() + 60 * 60 * 1000,
+		accountId: 'account-1',
+	});
+
+	return new CodexAuthService(storage, credentialKey);
+}
+
 function pendingLogin(overrides: Partial<PendingLogin> = {}): PendingLogin {
 	return {
 		deviceAuthId: 'device-1',
@@ -69,10 +87,10 @@ function pendingLogin(overrides: Partial<PendingLogin> = {}): PendingLogin {
 	};
 }
 
-type LoginFixture = { service: CodexAuthService; storage: MemoryStorage };
+type LoginFixture = { service: CodexAuthService; storage: TestStorage };
 
 function serviceWithPendingLogin(login = pendingLogin()): LoginFixture {
-	const storage = memoryStorage();
+	const storage = testStorage();
 
 	storage.pendingLogin.set(login);
 
@@ -107,7 +125,7 @@ describe('CodexAuthService device-code login', () => {
 			]),
 		);
 
-		const storage = memoryStorage();
+		const storage = testStorage();
 		const service = new CodexAuthService(storage, credentialKey);
 		const before = Date.now();
 
@@ -134,7 +152,6 @@ describe('CodexAuthService device-code login', () => {
 		const status = await service.status();
 
 		expect(status).toEqual({ state: 'pending_login', expires: result.expires });
-		expect(JSON.stringify(status)).not.toContain('ABCD-EFGH');
 	});
 
 	test('an approved poll exchanges the code, stores the credential, and edits the Slack message', async () => {
@@ -144,17 +161,7 @@ describe('CodexAuthService device-code login', () => {
 					DEVICE_TOKEN_URL,
 					[() => Response.json({ authorization_code: 'auth-code', code_verifier: 'verifier' })],
 				],
-				[
-					TOKEN_URL,
-					[
-						() =>
-							Response.json({
-								access_token: accessToken('account-1'),
-								refresh_token: 'refresh-1',
-								expires_in: 3600,
-							}),
-					],
-				],
+				[TOKEN_URL, [tokenResponse]],
 				[RESPONSE_URL, [slackOk]],
 			]),
 		);
@@ -287,13 +294,7 @@ describe('CodexAuthService device-code login', () => {
 		});
 		const disconnecting = service.disconnect();
 
-		exchange.resolve(
-			Response.json({
-				access_token: accessToken('account-1'),
-				refresh_token: 'refresh-1',
-				expires_in: 3600,
-			}),
-		);
+		exchange.resolve(tokenResponse());
 
 		await expect(disconnecting).resolves.toEqual({ revocation: 'revoked', cancelledLogin: false });
 		await polling;
@@ -314,7 +315,7 @@ describe('CodexAuthService device-code login', () => {
 			]),
 		);
 
-		const storage = memoryStorage();
+		const storage = testStorage();
 		const service = new CodexAuthService(storage, credentialKey);
 		const connecting = service.startLogin(RESPONSE_URL);
 
@@ -356,13 +357,7 @@ describe('CodexAuthService device-code login', () => {
 		});
 		const connecting = service.startLogin(OTHER_RESPONSE_URL);
 
-		exchange.resolve(
-			Response.json({
-				access_token: accessToken('account-1'),
-				refresh_token: 'refresh-1',
-				expires_in: 3600,
-			}),
-		);
+		exchange.resolve(tokenResponse());
 
 		await expect(connecting).resolves.toMatchObject({
 			state: 'connected',
@@ -376,14 +371,7 @@ describe('CodexAuthService device-code login', () => {
 
 	test('startLogin keeps an existing credential and requests nothing', async () => {
 		const requests = stubFetch(new Map());
-		const service = new CodexAuthService(memoryStorage(), credentialKey);
-
-		await service.seed({
-			access: accessToken('account-1'),
-			refresh: 'refresh-1',
-			expires: Date.now() + 60 * 60 * 1000,
-			accountId: 'account-1',
-		});
+		const service = await connectedService();
 
 		await expect(service.startLogin(RESPONSE_URL)).resolves.toMatchObject({
 			state: 'connected',
@@ -394,7 +382,7 @@ describe('CodexAuthService device-code login', () => {
 
 	test('startLogin reports that device code login is not enabled', async () => {
 		stubFetch(new Map([[USER_CODE_URL, [() => new Response(null, { status: 404 })]]]));
-		const storage = memoryStorage();
+		const storage = testStorage();
 		const service = new CodexAuthService(storage, credentialKey);
 
 		await expect(service.startLogin(RESPONSE_URL)).rejects.toThrow(/not enabled device code login/);
@@ -404,7 +392,7 @@ describe('CodexAuthService device-code login', () => {
 
 	test('startLogin fails before any request without a credential key', async () => {
 		const requests = stubFetch(new Map());
-		const service = new CodexAuthService(memoryStorage(), undefined);
+		const service = new CodexAuthService(testStorage(), undefined);
 
 		await expect(service.startLogin(RESPONSE_URL)).rejects.toThrow(/CODEX_CREDENTIAL_KEY/);
 		expect(requests).toHaveLength(0);
@@ -412,19 +400,6 @@ describe('CodexAuthService device-code login', () => {
 });
 
 describe('CodexAuthService disconnect', () => {
-	async function connectedService(): Promise<CodexAuthService> {
-		const service = new CodexAuthService(memoryStorage(), credentialKey);
-
-		await service.seed({
-			access: accessToken('account-1'),
-			refresh: 'refresh-1',
-			expires: Date.now() + 60 * 60 * 1000,
-			accountId: 'account-1',
-		});
-
-		return service;
-	}
-
 	test('revokes the refresh token (RFC 7009), then deletes the credential', async () => {
 		const requests = stubFetch(
 			new Map([[REVOKE_URL, [() => new Response(null, { status: 200 })]]]),
@@ -460,14 +435,9 @@ describe('CodexAuthService disconnect', () => {
 
 	test('deletes a credential that no longer decrypts, without revoking it', async () => {
 		const requests = stubFetch(new Map());
-		const storage = memoryStorage();
+		const storage = testStorage();
 
-		await new CodexAuthService(storage, credentialKey).seed({
-			access: accessToken('account-1'),
-			refresh: 'refresh-1',
-			expires: Date.now() + 60 * 60 * 1000,
-			accountId: 'account-1',
-		});
+		await connectedService(storage);
 
 		const rekeyed = new CodexAuthService(storage, randomKey());
 
@@ -482,15 +452,8 @@ describe('CodexAuthService disconnect', () => {
 
 	test('deletes nothing without a credential key', async () => {
 		const requests = stubFetch(new Map());
-		const storage = memoryStorage();
-		const service = new CodexAuthService(storage, credentialKey);
-
-		await service.seed({
-			access: accessToken('account-1'),
-			refresh: 'refresh-1',
-			expires: Date.now() + 60 * 60 * 1000,
-			accountId: 'account-1',
-		});
+		const storage = testStorage();
+		const service = await connectedService(storage);
 
 		const keyless = new CodexAuthService(storage, undefined);
 

@@ -8,8 +8,6 @@ import { errorMessage } from '../json.ts';
 export type Schedule = { kind: 'recurring'; cron: string } | { kind: 'once'; runAt: string };
 
 export function isValidTimezone(timezone: string): boolean {
-	if (!timezone) return false;
-
 	try {
 		Intl.DateTimeFormat('en-US', { timeZone: timezone }).resolvedOptions();
 

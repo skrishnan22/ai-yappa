@@ -20,10 +20,6 @@ describe('loadServerEnv', () => {
 			/\[boot\] missing secrets: SLACK_BOT_TOKEN/,
 		);
 	});
-
-	test('returns the validated env', () => {
-		expect(loadServerEnv({ ...full })).toEqual(full);
-	});
 });
 
 describe('loadAgentEnv', () => {

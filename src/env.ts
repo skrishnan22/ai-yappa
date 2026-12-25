@@ -21,30 +21,24 @@ const serverSchema = v.object({
 	SLACK_BOT_TOKEN: nonEmpty,
 	DAYTONA_API_KEY: nonEmpty,
 	OPENCODE_API_KEY: nonEmpty,
-	TUNNEL_HOSTNAME: v.optional(v.string()),
 });
 
 const agentSchema = v.object({
 	DAYTONA_API_KEY: nonEmpty,
 	OPENCODE_API_KEY: nonEmpty,
-	SLACK_SIGNING_SECRET: v.optional(v.string()),
 	SLACK_BOT_TOKEN: v.optional(v.string()),
-	TUNNEL_HOSTNAME: v.optional(v.string()),
 	GIT_AUTHOR_NAME: v.optional(v.string()),
 	GIT_AUTHOR_EMAIL: v.optional(v.string()),
 });
 
 export type ServerEnv = v.InferOutput<typeof serverSchema>;
 
-export type AgentEnv = v.InferOutput<typeof agentSchema>;
+type AgentEnv = v.InferOutput<typeof agentSchema>;
 
-function missingKeys(
-	result: v.SafeParseResult<typeof serverSchema> | v.SafeParseResult<typeof agentSchema>,
-): string[] {
-	if (result.success) return [];
+function missingKeys(issues: readonly v.InferIssue<typeof serverSchema>[]): string[] {
 	const keys = new Set<string>();
 
-	for (const issue of result.issues) {
+	for (const issue of issues) {
 		const first = issue.path?.[0]?.key;
 
 		if (v.is(v.string(), first)) keys.add(first);
@@ -53,21 +47,15 @@ function missingKeys(
 	return [...keys].toSorted();
 }
 
-export type EnvSource = {
-	SLACK_SIGNING_SECRET?: string;
-	SLACK_BOT_TOKEN?: string;
-	DAYTONA_API_KEY?: string;
-	OPENCODE_API_KEY?: string;
-	TUNNEL_HOSTNAME?: string;
-	GIT_AUTHOR_NAME?: string;
-	GIT_AUTHOR_EMAIL?: string;
-};
+export type EnvSource = Partial<
+	v.InferInput<typeof serverSchema> & v.InferInput<typeof agentSchema>
+>;
 
 export function loadServerEnv(source: EnvSource = process.env): ServerEnv {
 	const result = v.safeParse(serverSchema, source);
 
 	if (!result.success) {
-		throw new Error(`[boot] missing secrets: ${missingKeys(result).join(', ') || 'invalid env'}`);
+		throw new Error(`[boot] missing secrets: ${missingKeys(result.issues).join(', ')}`);
 	}
 
 	return result.output;
@@ -77,7 +65,7 @@ export function loadAgentEnv(source: EnvSource = process.env): AgentEnv {
 	const result = v.safeParse(agentSchema, source);
 
 	if (!result.success) {
-		throw new Error(`[boot] missing secrets: ${missingKeys(result).join(', ') || 'invalid env'}`);
+		throw new Error(`[boot] missing secrets: ${missingKeys(result.issues).join(', ')}`);
 	}
 
 	return result.output;

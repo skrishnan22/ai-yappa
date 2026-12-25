@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'vitest';
-import * as v from 'valibot';
-import { jsonValueSchema } from '../json.ts';
 import {
 	coworkerInstructions,
 	hydrateWorkspace,
@@ -54,11 +52,7 @@ function memoryIo(seed?: {
 }
 
 describe('installCommandForLockfile', () => {
-	test('maps pnpm and npm lockfiles', () => {
-		expect(installCommandForLockfile('pnpm-lock.yaml')).toBe(
-			'corepack pnpm install --frozen-lockfile',
-		);
-		expect(installCommandForLockfile('package-lock.json')).toBe('npm ci');
+	test('maps yarn and missing lockfiles', () => {
 		expect(installCommandForLockfile('yarn.lock')).toBe('corepack yarn install --immutable');
 		expect(installCommandForLockfile('missing')).toBeUndefined();
 	});
@@ -94,20 +88,12 @@ describe('hydrateWorkspace', () => {
 
 		const ready = await io.readFile(WORKSPACE_READY_PATH);
 		const parsed = JSON.parse(ready);
-		expect(v.is(jsonValueSchema, parsed)).toBe(true);
 
-		const marker = v.parse(
-			v.object({
-				version: v.number(),
-				repo: v.string(),
-				lockfile: v.nullable(v.string()),
-			}),
-			parsed,
-		);
-
-		expect(marker.version).toBe(1);
-		expect(marker.repo).toBe('https://github.com/skrishnan22/codevil.git');
-		expect(marker.lockfile).toBe('pnpm-lock.yaml');
+		expect(parsed).toMatchObject({
+			version: 1,
+			repo: 'https://github.com/skrishnan22/codevil.git',
+			lockfile: 'pnpm-lock.yaml',
+		});
 	});
 
 	test('uses npm ci when package-lock.json is the root lockfile', async () => {

@@ -1,6 +1,7 @@
 import * as v from 'valibot';
-import { vi } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '../../json.ts';
+import { __resetSlackClientForTests } from '../slack-reply.ts';
 
 export type SlackApiCall = {
 	method: string;
@@ -24,6 +25,11 @@ export function stubSlackApi(
 	respond: SlackApiResponder = async () => ({ ok: true }),
 ): SlackApiCall[] {
 	const calls: SlackApiCall[] = [];
+
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+		__resetSlackClientForTests();
+	});
 
 	vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
 		const headers = new Headers(init?.headers);

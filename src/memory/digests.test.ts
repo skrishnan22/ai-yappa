@@ -46,7 +46,6 @@ describe('ftsQuery', () => {
 
 		const result = ftsQuery(words.join(' '));
 
-		expect(result?.split(' OR ')).toHaveLength(FTS_QUERY_MAX_WORDS);
 		expect(result?.split(' OR ')).toEqual(
 			words.slice(0, FTS_QUERY_MAX_WORDS).map((word) => `"${word}"`),
 		);

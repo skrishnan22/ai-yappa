@@ -5,7 +5,7 @@ import { modelAliases } from '../config.ts';
 import { openAICodexModelSpecifier } from './openai-codex-route.ts';
 import { openCodeGoModelSpecifier, openCodeGoModels } from './opencode-go-catalog.ts';
 
-const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
+export const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
 
 type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
@@ -64,21 +64,27 @@ function lookUp<T>(input: string, names: ReadonlyMap<string, T>, what: string): 
 	return { value: only[1] };
 }
 
-export type ModelChoiceResult = { ok: true; choice?: ModelChoice } | { ok: false; error: string };
+type ModelChoiceResult = { ok: true; choice?: ModelChoice } | { ok: false; error: string };
 
 /** Turns raw `$model:` / `$effort:` values into the choice `initialData` records. */
-export function resolveModelChoice(args: { model?: string; effort?: string }): ModelChoiceResult {
+export function resolveModelChoice({
+	model,
+	effort,
+}: {
+	model?: string;
+	effort?: string;
+}): ModelChoiceResult {
 	const choice: ModelChoice = {};
 
-	if (args.model) {
-		const found = lookUp(args.model, MODELS, 'model');
+	if (model) {
+		const found = lookUp(model, MODELS, 'model');
 
 		if ('error' in found) return { ok: false, error: found.error };
-		choice.model = { provider: found.value.provider, modelId: found.value.modelId };
+		choice.model = found.value;
 	}
 
-	if (args.effort) {
-		const found = lookUp(args.effort, EFFORTS, 'effort');
+	if (effort) {
+		const found = lookUp(effort, EFFORTS, 'effort');
 
 		if ('error' in found) return { ok: false, error: found.error };
 		choice.thinkingLevel = found.value;
@@ -93,8 +99,10 @@ export function resolveModelChoice(args: { model?: string; effort?: string }): M
 const SERVABLE = new Map<string, { input: readonly string[] }>([
 	...openaiCodexProvider()
 		.getModels()
-		.map((model) => [`openai-codex/${model.id}`, model] as const),
-	...openCodeGoModels.map((model) => [`opencode-go/${model.id}`, model] as const),
+		.map((model) => [modelSpecifier({ provider: 'chatgpt', modelId: model.id }), model] as const),
+	...openCodeGoModels.map(
+		(model) => [modelSpecifier({ provider: 'opencode-go', modelId: model.id }), model] as const,
+	),
 ]);
 
 /** Whether the model reads images in tool results (ADR 0025's render previews). */
@@ -102,7 +110,7 @@ export function acceptsImages(specifier: string): boolean {
 	return SERVABLE.get(specifier)?.input.includes('image') ?? false;
 }
 
-export type CoworkerModel = {
+type CoworkerModel = {
 	/** For `useModel`. */
 	specifier: string;
 	thinkingLevel: ThinkingLevel;

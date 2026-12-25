@@ -254,7 +254,7 @@ const block = v.variant('type', [
 	dataTableBlock,
 ]);
 
-export type ReplyBlock = v.InferOutput<typeof block>;
+type ReplyBlock = v.InferOutput<typeof block>;
 
 function cellChars(cell: TableCell): number {
 	if (cell.type === 'raw_text') return cell.text.length;

@@ -1,31 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { openTestDatabase } from '../testing/d1.ts';
-import type { AutomationFields, NewAutomation } from './automation.ts';
+import type { NewAutomation } from './automation.ts';
 import { createD1AutomationStore } from './d1-automation-store.ts';
+import { DEFAULT_AUTOMATION_FIELDS, newAutomation } from './testing/fixture.ts';
 
 const AT = '2026-10-14T03:00:00.000Z';
-
-const fields: AutomationFields = {
-	kind: 'agent',
-	title: 'Merged PRs',
-	prompt: "Post yesterday's merged PRs.",
-	scope: 'channel',
-	destinationChannelId: 'C_ENG',
-	repo: 'https://github.com/acme/api.git',
-	schedule: { kind: 'recurring', cron: '0 9 * * 1-5' },
-	timezone: 'Asia/Kolkata',
-};
-
-function newAutomation(overrides: Partial<NewAutomation> = {}): NewAutomation {
-	return {
-		...fields,
-		id: 'a1',
-		ownerUserId: 'U_OWNER',
-		nextRunAt: '2026-10-14T03:30:00.000Z',
-		createdAt: AT,
-		...overrides,
-	};
-}
 
 async function store() {
 	const db = await openTestDatabase();
@@ -40,7 +19,7 @@ describe('automations', () => {
 		const read = await s.automations.get('a1');
 
 		expect(created).toEqual({
-			...fields,
+			...DEFAULT_AUTOMATION_FIELDS,
 			id: 'a1',
 			ownerUserId: 'U_OWNER',
 			status: 'active',
@@ -177,9 +156,13 @@ describe('automations', () => {
 
 		const updated = await s.automations.update({
 			id: 'a1',
-			fields: { ...fields, title: 'Renamed', schedule: { kind: 'recurring', cron: '0 10 * * *' } },
+			fields: {
+				...DEFAULT_AUTOMATION_FIELDS,
+				title: 'Renamed',
+				schedule: { kind: 'recurring', cron: '0 10 * * *' },
+			},
 			nextRunAt: '2026-10-14T04:30:00.000Z',
-			status: 'active',
+			status: 'paused',
 			at: '2026-10-14T03:10:00.000Z',
 		});
 
@@ -187,6 +170,7 @@ describe('automations', () => {
 			title: 'Renamed',
 			schedule: { kind: 'recurring', cron: '0 10 * * *' },
 			nextRunAt: '2026-10-14T04:30:00.000Z',
+			status: 'paused',
 			updatedAt: '2026-10-14T03:10:00.000Z',
 		});
 	});
@@ -199,6 +183,15 @@ describe('automations', () => {
 		const paused = await s.automations.setStatus({ id: 'a1', status: 'paused', at: AT });
 
 		expect(paused).toMatchObject({ status: 'paused', nextRunAt: '2026-10-14T03:30:00.000Z' });
+
+		const resumed = await s.automations.setStatus({
+			id: 'a1',
+			status: 'active',
+			nextRunAt: '2026-10-15T03:30:00.000Z',
+			at: AT,
+		});
+
+		expect(resumed).toMatchObject({ status: 'active', nextRunAt: '2026-10-15T03:30:00.000Z' });
 	});
 
 	test('a deleted automation does not change status or fields', async () => {
@@ -211,7 +204,7 @@ describe('automations', () => {
 
 		const updated = await s.automations.update({
 			id: 'a1',
-			fields,
+			fields: DEFAULT_AUTOMATION_FIELDS,
 			nextRunAt: AT,
 			status: 'active',
 			at: AT,

@@ -2,7 +2,6 @@ import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import {
 	type CodexAuthStatus,
 	type CodexConnectResult,
-	type CodexCredentialSeed,
 	type CodexDisconnectResult,
 	CodexAuthService,
 } from './codex-auth.ts';
@@ -38,10 +37,6 @@ export class CodexAuth extends DurableObject<CodexAuthEnv> {
 
 	status(): Promise<CodexAuthStatus> {
 		return this.#service.status();
-	}
-
-	seed(credential: CodexCredentialSeed): Promise<CodexAuthStatus> {
-		return this.#service.seed(credential);
 	}
 
 	// Not `connect`: a stub's own `connect()` opens a TCP socket and would

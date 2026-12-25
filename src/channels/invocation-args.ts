@@ -1,8 +1,6 @@
-export type InvocationArgs = { model?: string; effort?: string; body: string };
+type InvocationArgs = { model?: string; effort?: string; body: string };
 
-export type InvocationArgsResult =
-	| { ok: true; args: InvocationArgs }
-	| { ok: false; error: string };
+type InvocationArgsResult = { ok: true; args: InvocationArgs } | { ok: false; error: string };
 
 // `$model:luna` or `$effort:high`, with the spaces before it so removing
 // it leaves no gap. The `$` keeps ordinary text, code, and logs from
