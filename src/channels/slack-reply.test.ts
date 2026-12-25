@@ -369,6 +369,37 @@ describe('reply images', () => {
 		});
 	});
 
+	test('reports the image that failed while posting the rest', async () => {
+		let uploads = 0;
+		stubSlackApi(async (call): Promise<Record<string, JsonValue>> => {
+			if (call.method !== 'files.getUploadURLExternal') {
+				return { ok: true, channel: 'C1', ts: '9.9' };
+			}
+
+			uploads++;
+
+			return uploads === 2
+				? { ok: false, error: 'invalid_arguments' }
+				: { ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F1' };
+		});
+		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findArtifact);
+		const image = { artifactId: artifact.artifactId, altText: 'A flow.' };
+		const data = v.parse(tool.input, { text: 'Flows', images: [image, image] });
+
+		await expect(tool.run({ data, toolCallId: 'partial', log })).resolves.toMatchObject({
+			output: {
+				posted: true,
+				images: {
+					posted: true,
+					fileIds: ['F1'],
+					error: expect.stringMatching(
+						/1 of 2 images.*"Flow" \(.*invalid_arguments.*Do not post the message again/,
+					),
+				},
+			},
+		});
+	});
+
 	test('limits a reply to five images', () => {
 		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findArtifact);
 		const image = { artifactId: artifact.artifactId, altText: 'A flow.' };
