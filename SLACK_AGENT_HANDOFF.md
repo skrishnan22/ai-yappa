@@ -7,11 +7,11 @@ You are starting implementation of a new product: a Slack-native engineering cow
 - This is a **new, separate repository** — do not import code from, depend on, or modify the Codevil codebase, even if you can see it.
 - One Slack thread → one Agent Conversation → one workspace → one working branch → one active submission (D4).
 - The reasoning loop runs in the control plane (a Flue agent), never inside the sandbox (D5).
-- No reusable credential ever enters the sandbox. The sole exception is a short-lived, repo-scoped GitHub installation token injected into one `git push` process (D6, D11, §5.3).
+- No credential ever enters the sandbox. The Worker pushes checkpoints itself (D6, D11, §5.3, ADR 0026).
 - Workspace correctness comes from git checkpoints, never provider disk (D8).
 - A lost command response is an `Unknown Tool Outcome`, resolved by evidence — never auto-failed or auto-retried (D9).
 - The agent can never merge or deploy (D10).
-- Trusted `OperationContext` supplies repository and submission type; static Worker policy selects allowed named operations. Model-callable tools accept only operation data and never repository, permission, destination, arbitrary-header, or credential fields; `vendPushToken` remains internal checkpoint machinery (D13, D14).
+- Trusted `OperationContext` supplies repository and submission type; static Worker policy selects allowed named operations. Model-callable tools accept only operation data and never repository, permission, destination, arbitrary-header, or credential fields; `pushBranch` remains internal checkpoint machinery (D13, D14).
 
 If you believe an invariant must be broken to make progress, stop and ask the human in this conversation — do not decide unilaterally.
 

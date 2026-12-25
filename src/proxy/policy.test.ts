@@ -28,15 +28,15 @@ describe('assertOpAllowed', () => {
 		);
 	});
 
-	test('investigation cannot vend a push token', () => {
-		expect(() => assertOpAllowed({ submissionType: 'investigation', op: 'vendPushToken' })).toThrow(
+	test('investigation cannot push a branch', () => {
+		expect(() => assertOpAllowed({ submissionType: 'investigation', op: 'pushBranch' })).toThrow(
 			/investigation/i,
 		);
 	});
 
-	test('code-change can vend a push token', () => {
+	test('code-change can push a branch', () => {
 		expect(() =>
-			assertOpAllowed({ submissionType: 'code-change', op: 'vendPushToken' }),
+			assertOpAllowed({ submissionType: 'code-change', op: 'pushBranch' }),
 		).not.toThrow();
 	});
 });

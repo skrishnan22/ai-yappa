@@ -1,6 +1,8 @@
 import { createPrivateKey, createSign, type KeyObject } from 'node:crypto';
 import * as v from 'valibot';
 import { jsonValueSchema, parsedOutput, type JsonValue } from '../json.ts';
+import { workingBranchName } from './checkpoint.ts';
+import { pushPack, type PushBranch } from './git-push.ts';
 import type { ProxyHandler } from './ops.ts';
 import type { ProxyOp } from './policy.ts';
 
@@ -15,7 +17,7 @@ export type GitHubPort = {
 		repo: string;
 		permissions: GitHubInstallationPermissions;
 	}): Promise<{ token: string; expiresAt: string }>;
-	revokeInstallationToken(token: string): Promise<void>;
+	pushPack(push: PushBranch): Promise<void>;
 	request(args: {
 		method: 'GET' | 'POST';
 		path: string;
@@ -34,8 +36,6 @@ const TRUSTED_WRITE_PERMISSIONS = {
 	contents: 'write',
 	pull_requests: 'write',
 } as const;
-
-const PUSH_PERMISSIONS = { contents: 'write' } as const;
 
 const TOKEN_CACHE_SKEW_MS = 5 * 60 * 1000;
 
@@ -79,6 +79,8 @@ export function githubHandlers(
 				token,
 			});
 
+			// The branch does not exist yet.
+			if (response.status === 404) return { ref: `refs/${parsed.gitRef}`, sha: null };
 			const json = await githubOk(response);
 
 			return mapRef(json);
@@ -118,8 +120,16 @@ export function githubHandlers(
 
 			return mapPull(json);
 		},
-		vendPushToken: async ({ context }) => {
-			return port.createInstallationToken({ repo: context.repo, permissions: PUSH_PERMISSIONS });
+		// The branch comes from the trusted context, so no caller can name another.
+		pushBranch: async ({ context, params, payload }) => {
+			const { oldSha, newSha } = parsePushParams(params);
+
+			if (!payload) throw new Error('pushBranch needs a pack');
+			const token = await writes.get(context.repo);
+			const branch = workingBranchName(context.conversationId);
+			await port.pushPack({ repo: context.repo, branch, oldSha, newSha, pack: payload, token });
+
+			return { ref: `refs/heads/${branch}`, sha: newSha };
 		},
 	};
 }
@@ -160,18 +170,7 @@ export function createGitHubPort(env: NodeJS.ProcessEnv = process.env): GitHubPo
 
 			return mapToken(json);
 		},
-		async revokeInstallationToken(token) {
-			const response = await githubFetch({
-				method: 'DELETE',
-				path: '/installation/token',
-				token,
-				tokenType: 'Bearer',
-			});
-
-			if (response.status !== 204 && response.status !== 200) {
-				throw new Error(`GitHub ${response.status} while revoking installation token`);
-			}
-		},
+		pushPack,
 		async request({ method, path, token, body }) {
 			return githubFetch({
 				method,
@@ -531,6 +530,16 @@ function parseBranchParams(params: JsonValue): BranchParams {
 		}),
 		params,
 		'params.name and params.fromSha are required',
+	);
+}
+
+const fullSha = v.pipe(v.string(), v.regex(/^[0-9a-f]{40}$/));
+
+function parsePushParams(params: JsonValue): { oldSha: string; newSha: string } {
+	return parsedOutput(
+		v.object({ oldSha: fullSha, newSha: fullSha }),
+		params,
+		'params.oldSha and params.newSha must be full shas',
 	);
 }
 

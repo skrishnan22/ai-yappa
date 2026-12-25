@@ -48,7 +48,7 @@ PARALLEL_API_KEY=
 
 GitHub tools require `GITHUB_APP_ID`, the RSA `.pem` GitHub downloads for `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_APP_INSTALLATION_ID`. PEM values may use `\n` in `.dev.vars`. Install the App only on the enrolled pilot repository. Its minimum application permissions are **Contents: Read and write**, **Pull requests: Read and write**, and **Issues: Read-only** (GitHub grants metadata read access automatically); do not grant administration, workflows/actions, deployments, secrets, or merge bypass.
 
-Ordinary GitHub operations use repository-scoped installation tokens that remain inside trusted Worker code. Checkpoint push creates a fresh token with exactly `contents:write`, injects it into one sandbox `git push` process, confirms the remote branch SHA, and immediately revokes it. The model never receives this token, but code in the same sandbox may observe or exercise it during that bounded window; this is not strict sandbox credential isolation.
+GitHub operations use repository-scoped installation tokens that remain inside trusted Worker code. For a checkpoint, the sandbox packs its commits and the Worker pushes them to the conversation's branch (ADR 0026), so no GitHub credential enters the sandbox. The App can still merge at the API level, so require pull request reviews on every bound repository's default branch.
 
 `pnpm run dev` runs under the Cloudflare Vite plugin, which reads Worker secrets from `.dev.vars`, not `.env`. Copy the same values there:
 

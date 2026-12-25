@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import * as v from 'valibot';
 import { jsonValueSchema, type JsonValue } from '../json.ts';
+import type { PushBranch } from './git-push.ts';
 import type { OperationContext } from './ops.ts';
 import {
 	createGitHubPort,
@@ -19,7 +20,7 @@ type FakeCall =
 			repo: string;
 			permissions: GitHubInstallationPermissions;
 	  }
-	| { kind: 'revoke' }
+	| { kind: 'push'; push: PushBranch }
 	| { kind: 'request'; method: string; path: string; body?: JsonValue; token: string };
 
 function fakePort(args?: {
@@ -42,8 +43,8 @@ function fakePort(args?: {
 				expiresAt: args?.expiresAt?.(createCount) ?? '2099-01-01T00:00:00.000Z',
 			};
 		},
-		async revokeInstallationToken() {
-			calls.push({ kind: 'revoke' });
+		async pushPack(push) {
+			calls.push({ kind: 'push', push });
 		},
 		async request(input): Promise<{ status: number; json: JsonValue }> {
 			calls.push({
@@ -199,26 +200,42 @@ describe('githubHandlers', () => {
 		expect(pull).not.toHaveProperty('token');
 	});
 
-	test('creates a fresh exact contents-write token for every push request', async () => {
+	test('pushes only to the branch derived from the trusted conversation', async () => {
 		const port = fakePort();
-		const handlers = githubHandlers(port);
-		const first = await handlers.vendPushToken({ context: context(), params: {} });
-		const second = await handlers.vendPushToken({ context: context(), params: {} });
+		const pack = new Uint8Array([1]);
+		const oldSha = 'a'.repeat(40);
+		const newSha = 'b'.repeat(40);
 
-		expect(first).toEqual({ token: 'ghs_1', expiresAt: '2099-01-01T00:00:00.000Z' });
-		expect(second).toEqual({ token: 'ghs_2', expiresAt: '2099-01-01T00:00:00.000Z' });
-		expect(port.calls).toEqual([
-			{
-				kind: 'createInstallationToken',
+		const data = await githubHandlers(port).pushBranch({
+			context: context(),
+			params: { oldSha, newSha, branch: 'main', repo: 'attacker/repo' },
+			payload: pack,
+		});
+
+		expect(port.calls.at(-1)).toEqual({
+			kind: 'push',
+			push: {
 				repo: 'skrishnan22/codevil',
-				permissions: { contents: 'write' },
+				branch: 'agent/c1',
+				oldSha,
+				newSha,
+				pack,
+				token: 'ghs_1',
 			},
-			{
-				kind: 'createInstallationToken',
-				repo: 'skrishnan22/codevil',
-				permissions: { contents: 'write' },
-			},
-		]);
+		});
+		expect(data).toEqual({ ref: 'refs/heads/agent/c1', sha: newSha });
+	});
+
+	test('reads a missing branch as a null sha', async () => {
+		const port = fakePort();
+		port.request = async () => ({ status: 404, json: { message: 'Not Found' } });
+
+		const data = await githubHandlers(port).readRef({
+			context: context(),
+			params: { ref: 'refs/heads/agent/c1' },
+		});
+
+		expect(data).toEqual({ ref: 'refs/heads/agent/c1', sha: null });
 	});
 
 	test('uses the authoritative context repo rather than operation params', async () => {

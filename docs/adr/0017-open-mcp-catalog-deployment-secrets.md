@@ -22,7 +22,7 @@ We chose **open MCP** (mount all tools from each catalogued server) and **deploy
 2. **Open mount** — no default `tools` allowlist; every tool the server advertises is model-callable. Operators may later trim for context size, not as the security boundary.
 3. **Deployment secrets** — resolve `process.env[authEnv]` at Coworker render, not at module initialization. One Slack Agent Deployment → one shared credential identity. Catalog secrets remain outside the fixed boot schema so an optional integration does not become an application-wide requirement. No in-thread OAuth and no token store.
 4. **Brain-side only** — MCP traffic stays in the Worker / conversation owner. Reusable MCP tokens never enter Daytona. Authenticated `gh` / `wrangler` in the sandbox stay rejected (spec Appendix A).
-5. **Hybrid GitHub** — keep the Credential Proxy for `create_working_branch`, `open_pull_request`, and `checkpoint_working_branch` (deterministic branch name, App install token, one-shot sandbox push). Optional GitHub MCP in the catalog may add extra read/search tools; it does not replace checkpoint.
+5. **Hybrid GitHub** — keep the Credential Proxy for `create_working_branch`, `open_pull_request`, and `checkpoint_working_branch` (deterministic branch name, App install token, Worker-side push). Optional GitHub MCP in the catalog may add extra read/search tools; it does not replace checkpoint.
 6. **Optional servers** — a missing secret skips an optional catalog entry and emits a credential-free warning; a missing secret for `optional: false` fails before model execution. Once mounted, `optional` is passed to Flue so connection or discovery failure removes that server’s tools for the submission instead of failing it. The next submission tries again.
 7. **Unknown outcomes** — MCP tools remain ordinary Flue tools, not `durable: true` wrappers. If Worker recovery finds one unresolved, Flue records an explicit unknown outcome and does not re-execute that call. An MCP timeout or disconnect returned normally by the client may instead arrive as an error even though the provider applied the mutation. Coworker instructions therefore treat uncertain transport errors as potentially unknown: do not intentionally issue an equivalent effectful call again; report the ambiguity to the human. This is a model reliability policy, not a hard authorization gate. V1 adds no generic mutation classifier, retry registry, or reconciliation adapter.
 
@@ -74,7 +74,7 @@ Slack mention ──► Coworker render
 1. Slack ingress admits the invocation; Coworker renders with catalog + native tools + sandbox.
 2. Coworker resolves each catalog row against the current environment. It skips missing optional credentials, rejects missing required credentials, and passes resolved definitions to Flue with Bearer auth.
 3. The model may call any mounted MCP tool or native GitHub tool. MCP calls hit the remote server with the deployment secret; the model never sees the secret.
-4. Checkpoint still goes native → proxy `vendPushToken` → one sandbox `git push` → revoke.
+4. Checkpoint still goes native → sandbox pack → proxy `pushBranch` from the Worker (ADR 0026).
 
 **Cloudflare example**
 
@@ -118,7 +118,7 @@ Expected implementation surface: one catalog/resolver module with colocated test
 
 - **Blast radius** for MCP is the deployment token’s scopes. Prompt injection can invoke any mounted MCP tool. Code no longer enforces “GET-only Cloudflare” for MCP-backed calls; secret minting is the control.
 - **D13/D14** still bind **native** Credential Proxy ops. They do **not** constrain open MCP mounts.
-- **D6/D11** still hold: reusable credentials stay out of the sandbox; checkpoint remains the only short-lived sandbox token exception.
+- **D6/D11** still hold: credentials stay out of the sandbox, including at checkpoint (ADR 0026).
 - **D10** defines MCP authority as deployment-chosen rather than a universal harness ban. The model may exercise the union of every mounted MCP tool and its credential's provider-enforced scopes, including merge, deploy, or infrastructure writes when the operator grants them.
 - Open mounting cannot provide generic mutation classification or reconciliation, particularly when one tool such as Cloudflare `execute` can perform reads or writes. Flue preserves unknown outcomes caused by runtime interruption; uncertain transport errors are surfaced through the Coworker reliability policy.
 - Context window grows with every MCP tool schema; huge servers may need a later `tools` trim for cost/quality, separate from authorization.

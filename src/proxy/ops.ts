@@ -28,6 +28,8 @@ export type AuditSink = {
 export type ProxyHandler = (args: {
 	context: OperationContext;
 	params: JsonValue;
+	/** Binary input, such as a git pack. Kept out of `params` and its audit digest. */
+	payload?: Uint8Array;
 }) => Promise<JsonValue>;
 
 export type ProxyResult =
@@ -42,6 +44,7 @@ export async function executeProxy(args: {
 	context: OperationContext;
 	op: ProxyOp;
 	params: JsonValue;
+	payload?: Uint8Array;
 	now: number;
 	handlers: Record<ProxyOp, ProxyHandler>;
 	audit: AuditSink;
@@ -91,7 +94,11 @@ export async function executeProxy(args: {
 	}
 
 	try {
-		const data = await args.handlers[args.op]({ context, params: args.params });
+		const data = await args.handlers[args.op]({
+			context,
+			params: args.params,
+			payload: args.payload,
+		});
 
 		return finish(context.conversationId, context.submissionId, context.repo, 'ok', {
 			ok: true,

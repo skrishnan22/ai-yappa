@@ -1,30 +1,22 @@
 import { executeProxy, type AuditSink, type OperationContext, type ProxyHandler } from './ops.ts';
 import { assertOpAllowed, canonicalRepo, type ProxyOp } from './policy.ts';
-import { errorMessage, parsedOutput, type JsonValue } from '../json.ts';
+import { ABSENT_SHA } from './git-push.ts';
+import { parsedOutput, type JsonValue } from '../json.ts';
 import * as v from 'valibot';
 
-export type ExecEnv = {
-	GIT_CONFIG_COUNT?: string;
-	GIT_CONFIG_KEY_0?: string;
-	GIT_CONFIG_VALUE_0?: string;
-	GIT_CONFIG_KEY_1?: string;
-	GIT_CONFIG_VALUE_1?: string;
-	GIT_TERMINAL_PROMPT?: string;
+/** What a checkpoint needs from the sandbox. No credential is ever passed to it. */
+export type CheckpointSandbox = {
+	exec(command: string): Promise<{ stdout: string; stderr: string; exitCode: number }>;
+	readFileBuffer(path: string): Promise<Uint8Array>;
+	rm(path: string, options: { force: boolean }): Promise<void>;
 };
 
-export type GitEnv = {
-	GIT_CONFIG_COUNT: string;
-	GIT_CONFIG_KEY_0: string;
-	GIT_CONFIG_VALUE_0: string;
-	GIT_CONFIG_KEY_1: string;
-	GIT_CONFIG_VALUE_1: string;
-	GIT_TERMINAL_PROMPT: string;
-};
+const PACK_PATH = '/tmp/slack-agent-checkpoint.pack';
 
-export type CheckpointExec = (
-	command: string,
-	options: { env: ExecEnv },
-) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+// The pack is held in the Durable Object's memory (128 MB) while it uploads.
+export const MAX_PACK_BYTES = 25 * 1024 * 1024;
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
 export function workingBranchName(conversationId: string): string {
 	const slug = conversationId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
@@ -38,169 +30,139 @@ type CheckpointResult = {
 	htmlUrl: string;
 };
 
-export async function checkpointWorkingBranch(args: {
+/**
+ * Publishes the sandbox's HEAD to the conversation's branch. The sandbox packs
+ * the commits; the Worker pushes them (ADR 0026).
+ */
+export async function checkpointWorkingBranch({
+	context: requested,
+	expectedSha,
+	now,
+	handlers,
+	audit,
+	sandbox,
+}: {
 	context: OperationContext;
 	expectedSha: string;
 	now: number;
 	handlers: Record<ProxyOp, ProxyHandler>;
 	audit: AuditSink;
-	exec: CheckpointExec;
-	revoke: (token: string) => Promise<void>;
+	sandbox: CheckpointSandbox;
 }): Promise<CheckpointResult> {
-	const repo = canonicalRepo(args.context.repo);
-	const context = { ...args.context, repo };
+	const repo = canonicalRepo(requested.repo);
+	const context = { ...requested, repo };
 	const branch = workingBranchName(context.conversationId);
-	assertOpAllowed({ submissionType: context.submissionType, op: 'vendPushToken' });
-	const localSha = await readLocalHead(args.exec);
+	assertOpAllowed({ submissionType: context.submissionType, op: 'pushBranch' });
 
-	if (localSha !== args.expectedSha) {
-		throw new Error(`local HEAD ${localSha} does not match expected ${args.expectedSha}`);
+	if (!FULL_SHA.test(expectedSha)) throw new Error('expectedSha must be a full 40-character sha');
+	const localSha = await readLocalHead(sandbox);
+
+	if (localSha !== expectedSha) {
+		throw new Error(`local HEAD ${localSha} does not match expected ${expectedSha}`);
 	}
 
-	const minted = await executeProxy({
-		context,
-		op: 'vendPushToken',
-		params: {},
-		now: args.now,
-		handlers: args.handlers,
-		audit: args.audit,
-	});
+	async function run(op: ProxyOp, params: JsonValue, payload?: Uint8Array): Promise<JsonValue> {
+		const result = await executeProxy({ context, op, params, payload, now, handlers, audit });
 
-	if (!minted.ok) {
-		throw new Error(minted.error.message);
+		if (!result.ok) throw new Error(result.error.message);
+
+		return result.data;
 	}
 
-	const push = parseVend(minted.data);
+	async function readBranch(): Promise<string | null> {
+		const data = await run('readRef', { ref: `refs/heads/${branch}` });
 
-	let result: CheckpointResult | undefined;
-	let checkpointError: Error | undefined;
+		return parseRef(data);
+	}
 
-	try {
-		const remoteUrl = `https://github.com/${repo}.git`;
-		const refspec = `HEAD:refs/heads/${branch}`;
+	const remoteSha = await readBranch();
 
-		const pushed = await args.exec(
-			`git push --no-verify ${shellQuote(remoteUrl)} ${shellQuote(refspec)}`,
-			{
-				env: gitPushEnv(push.token),
-			},
-		);
+	if (remoteSha !== expectedSha) {
+		if (remoteSha) await assertFastForward({ sandbox, branch, from: remoteSha, to: expectedSha });
+		const pack = await packCommits({ sandbox, from: remoteSha, to: expectedSha });
+		await run('pushBranch', { oldSha: remoteSha ?? ABSENT_SHA, newSha: expectedSha }, pack);
+		const confirmed = await readBranch();
 
-		if (pushed.exitCode !== 0) {
-			throw new Error(`git push exited ${pushed.exitCode}`);
+		if (confirmed !== expectedSha) {
+			throw new Error(`remote sha ${confirmed} does not match expected ${expectedSha}`);
 		}
-
-		const confirmed = await executeProxy({
-			context,
-			op: 'readRef',
-			params: { ref: `refs/heads/${branch}` },
-			now: args.now,
-			handlers: args.handlers,
-			audit: args.audit,
-		});
-
-		if (!confirmed.ok) {
-			throw new Error(confirmed.error.message);
-		}
-
-		const remoteRef = parseRef(confirmed.data);
-
-		if (remoteRef.sha !== args.expectedSha) {
-			throw new Error(`remote sha ${remoteRef.sha} does not match expected ${args.expectedSha}`);
-		}
-
-		result = {
-			branch,
-			sha: args.expectedSha,
-			htmlUrl: `https://github.com/${repo}/tree/${branch}`,
-		};
-	} catch (error) {
-		checkpointError = error instanceof Error ? error : new Error(errorMessage(error));
 	}
 
-	try {
-		await args.revoke(push.token);
-	} catch {
-		const revokeMessage = 'failed to revoke push token';
-
-		if (checkpointError !== undefined) {
-			throw new Error(`${errorMessage(checkpointError)}; ${revokeMessage}`);
-		}
-
-		throw new Error(revokeMessage);
-	}
-
-	if (checkpointError !== undefined) {
-		throw checkpointError;
-	}
-
-	if (result === undefined) {
-		throw new Error('checkpoint returned no result');
-	}
-
-	return result;
+	return { branch, sha: expectedSha, htmlUrl: `https://github.com/${repo}/tree/${branch}` };
 }
 
-function shellQuote(value: string): string {
-	return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-
-function gitPushEnv(token: string): GitEnv {
-	// GitHub git-over-HTTPS wants Basic x-access-token, not a REST Bearer header.
-	const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-
-	return {
-		GIT_CONFIG_COUNT: '2',
-		GIT_CONFIG_KEY_0: 'http.extraHeader',
-		GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
-		GIT_CONFIG_KEY_1: 'http.followRedirects',
-		GIT_CONFIG_VALUE_1: 'false',
-		GIT_TERMINAL_PROMPT: '0',
-	};
-}
-
-async function readLocalHead(exec: CheckpointExec): Promise<string> {
-	const head = await exec('git rev-parse HEAD', { env: {} });
+async function readLocalHead(sandbox: CheckpointSandbox): Promise<string> {
+	const head = await sandbox.exec('git rev-parse HEAD');
 
 	if (head.exitCode !== 0) {
 		throw new Error(head.stderr || `git rev-parse HEAD exited ${head.exitCode}`);
 	}
 
-	const sha = head.stdout.trim();
+	return head.stdout.trim();
+}
 
-	if (sha.length === 0) {
-		throw new Error('git rev-parse HEAD returned an empty sha');
+// `git push` refused these itself. The server accepts any update the token
+// may make, so a checkpoint must not silently drop commits already pushed.
+async function assertFastForward({
+	sandbox,
+	branch,
+	from,
+	to,
+}: {
+	sandbox: CheckpointSandbox;
+	branch: string;
+	from: string;
+	to: string;
+}): Promise<void> {
+	if (!FULL_SHA.test(from)) throw new Error('GitHub returned an unexpected branch sha');
+	const result = await sandbox.exec(`git merge-base --is-ancestor ${from} ${to}`);
+
+	if (result.exitCode !== 0) {
+		throw new Error(
+			`${branch} on GitHub is at ${from}, which is not part of the local history. Nothing was pushed.`,
+		);
 	}
-
-	return sha;
 }
 
-type VendPayload = {
-	token: string;
-	expiresAt: string;
-};
+/** Every object `to` needs beyond the remote branch and the cloned commits. */
+async function packCommits({
+	sandbox,
+	from,
+	to,
+}: {
+	sandbox: CheckpointSandbox;
+	from: string | null;
+	to: string;
+}): Promise<Uint8Array> {
+	const wanted = from ? `echo ${to}; echo ^${from}` : `echo ${to}`;
 
-type RefPayload = {
-	sha: string;
-};
+	try {
+		const packed = await sandbox.exec(
+			`{ ${wanted}; git rev-parse --not --remotes; } | git pack-objects --revs --stdout -q > ${PACK_PATH} && wc -c < ${PACK_PATH}`,
+		);
 
-function parseVend(data: JsonValue): VendPayload {
-	return parsedOutput(
-		v.object({
-			token: v.string(),
-			expiresAt: v.string(),
-		}),
-		data,
-		'vendPushToken returned an unexpected payload',
-	);
+		if (packed.exitCode !== 0) throw new Error(`git pack-objects exited ${packed.exitCode}`);
+		const size = Number(packed.stdout.trim());
+
+		if (!Number.isInteger(size)) throw new Error('git pack-objects reported no size');
+
+		if (size > MAX_PACK_BYTES) {
+			throw new Error(
+				`This checkpoint is ${size} bytes; the limit is ${MAX_PACK_BYTES}. Remove large files from the commits.`,
+			);
+		}
+
+		return await sandbox.readFileBuffer(PACK_PATH);
+	} finally {
+		// A leftover pack is overwritten by the next checkpoint.
+		await sandbox.rm(PACK_PATH, { force: true }).catch(() => undefined);
+	}
 }
 
-function parseRef(data: JsonValue): RefPayload {
+function parseRef(data: JsonValue): string | null {
 	return parsedOutput(
-		v.object({
-			sha: v.string(),
-		}),
+		v.object({ sha: v.nullable(v.string()) }),
 		data,
 		'readRef returned an unexpected payload',
-	);
+	).sha;
 }

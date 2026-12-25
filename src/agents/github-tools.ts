@@ -1,7 +1,11 @@
 import { defineTool } from '@flue/runtime';
 import * as v from 'valibot';
 import { parsedOutput, type JsonValue } from '../json.ts';
-import { checkpointWorkingBranch, workingBranchName, type ExecEnv } from '../proxy/checkpoint.ts';
+import {
+	checkpointWorkingBranch,
+	workingBranchName,
+	type CheckpointSandbox,
+} from '../proxy/checkpoint.ts';
 import { createGitHubPort, githubHandlers } from '../proxy/github.ts';
 import {
 	executeProxy,
@@ -61,13 +65,7 @@ export async function performOpenPullRequest(
 export async function performCheckpoint(
 	ctx: OwnerProxyCtx,
 	input: { expectedSha: string },
-	io: {
-		exec: (
-			command: string,
-			options: { env: ExecEnv },
-		) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
-		revoke: (token: string) => Promise<void>;
-	},
+	sandbox: CheckpointSandbox,
 ): Promise<{ branch: string; sha: string; htmlUrl: string }> {
 	return checkpointWorkingBranch({
 		context: operationContext(ctx),
@@ -75,8 +73,7 @@ export async function performCheckpoint(
 		now: ctx.now,
 		handlers: ctx.handlers,
 		audit: ctx.audit,
-		exec: io.exec,
-		revoke: io.revoke,
+		sandbox,
 	});
 }
 
@@ -127,16 +124,11 @@ export function githubTools(args: { conversationId: string; repo: string; audit:
 		defineTool({
 			name: 'checkpoint_working_branch',
 			description:
-				'Push HEAD to the conversation working branch using a short-lived GitHub token. Do not git push with a token yourself.',
+				'Publish HEAD to the conversation working branch. The application pushes it; the sandbox has no GitHub credential, so do not run git push yourself. expectedSha is the full output of `git rev-parse HEAD`.',
 			input: v.object({ expectedSha: v.pipe(v.string(), v.minLength(1)) }),
 			harness: true,
 			async run({ data, harness }) {
-				return runGithubTool(args, (ready) =>
-					performCheckpoint(ready.ctx, data, {
-						exec: (command, options) => harness.sandbox.exec(command, { env: options.env }),
-						revoke: (token) => ready.port.revokeInstallationToken(token),
-					}),
-				);
+				return runGithubTool(args, (ready) => performCheckpoint(ready.ctx, data, harness.sandbox));
 			},
 		}),
 	];
