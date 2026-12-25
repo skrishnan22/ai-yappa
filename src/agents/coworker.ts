@@ -44,6 +44,7 @@ import { invokedSkills } from '../skills/invocation.ts';
 import { visualRuntime } from '../visuals/visual-runtime.ts';
 import { visualTools } from '../visuals/visual-tools.ts';
 import { attachRepoTool } from './attach-repo.ts';
+import { coworkerCloudflareExtension } from './coworker-durable-object.ts';
 import { githubTools } from './github-tools.ts';
 import { acceptsImages, coworkerModel, modelChoiceSchema } from './model-choice.ts';
 import { deliveredModelRoute } from './model-route.ts';
@@ -310,6 +311,10 @@ export function Coworker(props: { id: string }) {
 Coworker.initialData = initialDataSchema;
 
 Coworker.agentName = 'coworker';
+
+// Flue builds the Coworker Durable Object with this extension (a 2 s
+// keepAlive heartbeat, so a turn reset mid-run resumes within ~2 s).
+export const cloudflare = await coworkerCloudflareExtension();
 
 export function hasSkillActivations(
 	toolCalls: readonly { tool: string; isError: boolean }[],
