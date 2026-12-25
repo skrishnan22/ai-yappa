@@ -1,3 +1,6 @@
+// Type-only: erased at build, so Node never loads `cloudflare:workers`.
+import type { extend } from '@flue/runtime/cloudflare';
+
 // Agents SDK options for the generated Coworker Durable Object.
 //
 // A reset mid-turn (deploy, eviction, a platform limit) drops the running
@@ -24,15 +27,21 @@ export function withCoworkerAgentOptions<TBase extends AgentClass>(Base: TBase):
 	};
 }
 
+type FlueCloudflareModule = { extend: typeof extend };
+
 /**
  * The Coworker module's `cloudflare` export, or undefined outside workerd.
  * `@flue/runtime/cloudflare` imports `cloudflare:workers`, which Node
  * (`flue run`, Vitest) cannot load, so it is imported only in the Worker.
+ * Tests pass `userAgent` and `load` to exercise the Worker branch.
  */
-export async function coworkerCloudflareExtension() {
-	if (globalThis.navigator?.userAgent !== 'Cloudflare-Workers') return undefined;
+export async function coworkerCloudflareExtension({
+	userAgent = globalThis.navigator?.userAgent,
+	load = (): Promise<FlueCloudflareModule> => import('@flue/runtime/cloudflare'),
+}: { userAgent?: string; load?: () => Promise<FlueCloudflareModule> } = {}) {
+	if (userAgent !== 'Cloudflare-Workers') return undefined;
 
-	const { extend } = await import('@flue/runtime/cloudflare');
+	const flue = await load();
 
-	return extend({ base: withCoworkerAgentOptions });
+	return flue.extend({ base: withCoworkerAgentOptions });
 }

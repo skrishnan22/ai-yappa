@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cloudflare } from './coworker.ts';
 import {
 	COWORKER_KEEP_ALIVE_INTERVAL_MS,
+	coworkerCloudflareExtension,
 	withCoworkerAgentOptions,
 } from './coworker-durable-object.ts';
 
@@ -24,8 +25,34 @@ describe('withCoworkerAgentOptions', () => {
 	});
 });
 
-describe('Coworker cloudflare export', () => {
-	it('is absent under Node, where cloudflare:workers cannot load', () => {
+describe('coworkerCloudflareExtension', () => {
+	it('in workerd, extends the Coworker class with withCoworkerAgentOptions', async () => {
+		const extensions: unknown[] = [];
+
+		const extension = await coworkerCloudflareExtension({
+			userAgent: 'Cloudflare-Workers',
+			load: async () => ({
+				extend: (descriptor) => {
+					extensions.push(descriptor);
+
+					return descriptor;
+				},
+			}),
+		});
+
+		expect(extensions).toEqual([{ base: withCoworkerAgentOptions }]);
+		expect(extension).toBe(extensions[0]);
+	});
+
+	it('outside workerd, never loads @flue/runtime/cloudflare', async () => {
+		const load = vi.fn<() => Promise<never>>();
+		const extension = await coworkerCloudflareExtension({ userAgent: 'Node.js/24', load });
+
+		expect(extension).toBeUndefined();
+		expect(load).not.toHaveBeenCalled();
+	});
+
+	it('leaves the Coworker cloudflare export absent under Node', () => {
 		expect(cloudflare).toBeUndefined();
 	});
 });
