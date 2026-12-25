@@ -62,9 +62,9 @@ describe('decision log', () => {
 
 		expect(asked.revision).toBe(1);
 		expect(asked.decision).toBeUndefined();
-		const result1 = await log.latest('card-1');
+		const latest = await log.latest('card-1');
 
-		expect(result1).toEqual(asked);
+		expect(latest).toEqual(asked);
 		expect(asked).toMatchObject({
 			question: 'Which store?',
 			context: 'We need durability.',
@@ -102,16 +102,16 @@ describe('decision log', () => {
 
 		await log.ask(newCard());
 
-		const result1 = await log.decide({ cardId: 'card-1', revision: 1, decision });
+		const firstWin = await log.decide({ cardId: 'card-1', revision: 1, decision });
 
-		expect(result1).toBe(true);
+		expect(firstWin).toBe(true);
 		expect((await log.latest('card-1'))?.decision).toEqual(decision);
 
 		const second = { ...decision, choiceId: 'b', decidedBy: 'U2' };
 
-		const result2 = await log.decide({ cardId: 'card-1', revision: 1, decision: second });
+		const secondAttempt = await log.decide({ cardId: 'card-1', revision: 1, decision: second });
 
-		expect(result2).toBe(false);
+		expect(secondAttempt).toBe(false);
 		expect((await log.latest('card-1'))?.decision).toEqual(decision);
 	});
 
@@ -126,9 +126,9 @@ describe('decision log', () => {
 			recommendation: 'Use D1.',
 		});
 
-		const result1 = await log.decide({ cardId: 'card-1', revision: 1, decision });
+		const staleDecision = await log.decide({ cardId: 'card-1', revision: 1, decision });
 
-		expect(result1).toBe(false);
+		expect(staleDecision).toBe(false);
 		const latest = await log.latest('card-1');
 
 		expect(latest?.revision).toBe(2);
@@ -293,28 +293,28 @@ describe('planning sessions', () => {
 	it('starts, ends, and restarts', async () => {
 		const { sessions } = await openStore();
 
-		const result1 = await sessions.isActive('conv-1');
+		const initialActive = await sessions.isActive('conv-1');
 
-		expect(result1).toBe(false);
-		const result2 = await sessions.end('conv-1', '2026-01-01T00:00:00.000Z');
+		expect(initialActive).toBe(false);
+		const endBeforeStart = await sessions.end('conv-1', '2026-01-01T00:00:00.000Z');
 
-		expect(result2).toBe(false);
+		expect(endBeforeStart).toBe(false);
 		await sessions.start('conv-1', '2026-01-01T00:00:00.000Z');
-		const result3 = await sessions.isActive('conv-1');
+		const activeAfterStart = await sessions.isActive('conv-1');
 
-		expect(result3).toBe(true);
-		const result4 = await sessions.end('conv-1', '2026-01-01T01:00:00.000Z');
+		expect(activeAfterStart).toBe(true);
+		const ended = await sessions.end('conv-1', '2026-01-01T01:00:00.000Z');
 
-		expect(result4).toBe(true);
-		const result5 = await sessions.isActive('conv-1');
+		expect(ended).toBe(true);
+		const activeAfterEnd = await sessions.isActive('conv-1');
 
-		expect(result5).toBe(false);
-		const result6 = await sessions.end('conv-1', '2026-01-01T02:00:00.000Z');
+		expect(activeAfterEnd).toBe(false);
+		const endAgain = await sessions.end('conv-1', '2026-01-01T02:00:00.000Z');
 
-		expect(result6).toBe(false);
+		expect(endAgain).toBe(false);
 		await sessions.start('conv-1', '2026-01-01T03:00:00.000Z');
-		const result7 = await sessions.isActive('conv-1');
+		const activeAfterRestart = await sessions.isActive('conv-1');
 
-		expect(result7).toBe(true);
+		expect(activeAfterRestart).toBe(true);
 	});
 });

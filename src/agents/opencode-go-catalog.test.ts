@@ -27,7 +27,7 @@ const flash: Model<Api> = {
 };
 
 describe('OpenCode Go default model', () => {
-	test('registers the default model so useModel can resolve it', () => {
+	test('catalog contains the default model', () => {
 		expect(openCodeGoModels.map((model) => model.id)).toContain(OPENCODE_GO_DEFAULT_ID);
 	});
 });

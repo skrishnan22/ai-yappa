@@ -1,11 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import {
-	describeSchedule,
-	formatRunTime,
-	nextRunAfter,
-	scheduleError,
-	upcomingRuns,
-} from './schedule.ts';
+import { describeSchedule, nextRunAfter, scheduleError, upcomingRuns } from './schedule.ts';
 
 const IST = 'Asia/Kolkata';
 
@@ -99,8 +93,4 @@ describe('describeSchedule', () => {
 			'Once, Thu, 15 Oct, 18:00 IST',
 		);
 	});
-});
-
-test('formats a run time in the zone', () => {
-	expect(formatRunTime('2026-10-19T03:30:00.000Z', IST)).toBe('Mon, 19 Oct, 09:00 IST');
 });

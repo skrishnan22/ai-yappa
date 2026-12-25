@@ -1,9 +1,8 @@
 import { ModelsError } from '@earendil-works/pi-ai';
-import { ValiError } from 'valibot';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CodexAuthService } from './codex-auth.ts';
 import { type CredentialRecords, DurableCredentialStore } from './durable-credential-store.ts';
-import { MemoryRecords, memoryStorage } from './memory-storage.ts';
+import { seedCodexCredential, testStorage, type TestStorage } from './node-sql-storage.ts';
 
 const TOKEN_URL = 'https://auth.openai.com/oauth/token';
 
@@ -41,20 +40,15 @@ function rotatedTokenResponse(access: string): Response {
 	return Response.json({ access_token: access, refresh_token: 'refresh-2', expires_in: 3600 });
 }
 
-async function seededService(
-	records: MemoryRecords,
-	expiresInMs: number,
-): Promise<CodexAuthService> {
-	const service = new CodexAuthService(memoryStorage(records), credentialKey);
-
-	await service.seed({
+async function seededService(storage: TestStorage, expiresInMs: number): Promise<CodexAuthService> {
+	await seedCodexCredential(storage.credentials, credentialKey, {
 		access: codexAccessToken('old'),
 		refresh: 'refresh-1',
 		expires: Date.now() + expiresInMs,
 		accountId: 'account-1',
 	});
 
-	return service;
+	return new CodexAuthService(storage, credentialKey);
 }
 
 afterEach(() => {
@@ -63,7 +57,7 @@ afterEach(() => {
 
 describe('CodexAuthService', () => {
 	test('reports disconnected and returns no token before a credential is seeded', async () => {
-		const service = new CodexAuthService(memoryStorage(), credentialKey);
+		const service = new CodexAuthService(testStorage(), credentialKey);
 
 		await expect(service.status()).resolves.toEqual({ state: 'disconnected' });
 		await expect(service.accessToken()).resolves.toBeUndefined();
@@ -71,27 +65,24 @@ describe('CodexAuthService', () => {
 
 	test('status reports connection metadata without tokens', async () => {
 		const expires = Date.now() + 60 * 60 * 1000;
-		const service = new CodexAuthService(memoryStorage(), credentialKey);
+		const storage = testStorage();
+		const service = new CodexAuthService(storage, credentialKey);
 
-		const status = await service.seed({
+		await seedCodexCredential(storage.credentials, credentialKey, {
 			access: codexAccessToken('old'),
 			refresh: 'refresh-1',
 			expires,
 			accountId: 'account-1',
 		});
 
+		const status = await service.status();
+
 		expect(status).toEqual({ state: 'connected', expires, accountId: 'account-1' });
-
-		const reread = await service.status();
-
-		expect(reread).toEqual(status);
-		expect(JSON.stringify(status)).not.toContain('refresh-1');
-		expect(JSON.stringify(status)).not.toContain(codexAccessToken('old'));
 	});
 
 	test('returns the stored access token without refreshing a fresh credential', async () => {
 		const requests = stubTokenEndpoint(() => rotatedTokenResponse(codexAccessToken('new')));
-		const service = await seededService(new MemoryRecords(), 60 * 60 * 1000);
+		const service = await seededService(testStorage(), 60 * 60 * 1000);
 
 		await expect(service.accessToken()).resolves.toBe(codexAccessToken('old'));
 		expect(requests).toHaveLength(0);
@@ -99,7 +90,7 @@ describe('CodexAuthService', () => {
 
 	test('concurrent calls on a nearly expired credential send exactly one refresh', async () => {
 		const requests = stubTokenEndpoint(() => rotatedTokenResponse(codexAccessToken('new')));
-		const service = await seededService(new MemoryRecords(), 60 * 1000);
+		const service = await seededService(testStorage(), 60 * 1000);
 
 		const tokens = await Promise.all([
 			service.accessToken(),
@@ -124,62 +115,53 @@ describe('CodexAuthService', () => {
 	});
 
 	test('a refresh persists both the new access token and the rotated refresh token', async () => {
-		const records = new MemoryRecords();
+		const storage = testStorage();
 		const requests = stubTokenEndpoint(() => rotatedTokenResponse(codexAccessToken('new')));
-		const service = await seededService(records, 60 * 1000);
+		const service = await seededService(storage, 60 * 1000);
 
 		await service.accessToken();
 
-		await expect(storeOver(records).read('openai-codex')).resolves.toMatchObject({
+		await expect(storeOver(storage.credentials).read('openai-codex')).resolves.toMatchObject({
 			type: 'oauth',
 			access: codexAccessToken('new'),
 			refresh: 'refresh-2',
 			accountId: 'account-1',
 		});
 
-		const restarted = new CodexAuthService(memoryStorage(records), credentialKey);
+		const restarted = new CodexAuthService(storage, credentialKey);
 
 		await expect(restarted.accessToken()).resolves.toBe(codexAccessToken('new'));
 		expect(requests).toHaveLength(1);
 	});
 
 	test('a failed refresh keeps the stored credential and throws an oauth ModelsError', async () => {
-		const records = new MemoryRecords();
+		const storage = testStorage();
 
 		stubTokenEndpoint(() =>
 			Response.json({ error: { code: 'refresh_token_reused' } }, { status: 401 }),
 		);
-		const service = await seededService(records, 60 * 1000);
+		const service = await seededService(storage, 60 * 1000);
 		const failure = await service.accessToken().catch((error: Error) => error);
 
 		expect(failure).toBeInstanceOf(ModelsError);
 		expect(failure).toMatchObject({ code: 'oauth' });
 
-		await expect(storeOver(records).read('openai-codex')).resolves.toMatchObject({
+		await expect(storeOver(storage.credentials).read('openai-codex')).resolves.toMatchObject({
 			access: codexAccessToken('old'),
 			refresh: 'refresh-1',
 		});
 	});
 
 	test('fails closed without a credential key', async () => {
-		const service = new CodexAuthService(memoryStorage(), undefined);
+		const storage = testStorage();
 
 		await expect(
-			service.seed({
+			seedCodexCredential(storage.credentials, undefined, {
 				access: codexAccessToken('old'),
 				refresh: 'refresh-1',
 				expires: Date.now() + 60 * 60 * 1000,
 				accountId: 'account-1',
 			}),
 		).rejects.toThrow(/CODEX_CREDENTIAL_KEY/);
-	});
-
-	test('seed rejects a credential without an account id', async () => {
-		const service = new CodexAuthService(memoryStorage(), credentialKey);
-
-		await expect(
-			service.seed({ access: 'a', refresh: 'r', expires: Date.now(), accountId: '' }),
-		).rejects.toThrow(ValiError);
-		await expect(service.status()).resolves.toEqual({ state: 'disconnected' });
 	});
 });

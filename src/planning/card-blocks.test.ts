@@ -1,13 +1,7 @@
 import type { KnownBlock } from '@slack/web-api';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import {
-	answerText,
-	decideModal,
-	parseDecideSubmission,
-	renderCard,
-	renderSummary,
-} from './card-blocks.ts';
+import { decideModal, parseDecideSubmission, renderCard, renderSummary } from './card-blocks.ts';
 import type { Card, CardRevision, Decision } from './decision-log.ts';
 
 const decision: Decision = {
@@ -41,10 +35,6 @@ function card(latest: CardRevision, history: CardRevision[] = [], label = 'D2'):
 	return { label, latest, history };
 }
 
-function allText(blocks: KnownBlock[]): string {
-	return JSON.stringify(blocks);
-}
-
 function buttons(blocks: KnownBlock[]) {
 	return blocks.flatMap((b) => (b.type === 'actions' ? b.elements : []));
 }
@@ -55,7 +45,7 @@ describe('renderCard', () => {
 
 		expect(text).toContain('D2');
 		expect(text).toContain('Which database?');
-		const body = allText(blocks);
+		const body = JSON.stringify(blocks);
 
 		expect(body).toContain('Needs transactions');
 		expect(body).toContain('A) Postgres');
@@ -73,10 +63,9 @@ describe('renderCard', () => {
 
 	it('renders a decided card with answer, reasoning, decider and a Reopen button only', () => {
 		const { blocks } = renderCard(card(revision({ decision })));
-		const body = allText(blocks);
+		const body = JSON.stringify(blocks);
 
-		expect(body).toContain('✅');
-		expect(body).toContain('Postgres');
+		expect(body).toContain('✅ *Postgres*');
 		expect(body).toContain('We already run it');
 		expect(body).toContain('Decided by <@U1>');
 		expect(body).toContain('<!date^');
@@ -89,7 +78,7 @@ describe('renderCard', () => {
 		const first = revision({ decision });
 		const reopened = revision({ revision: 2 });
 		const { blocks } = renderCard(card(reopened, [first]));
-		const body = allText(blocks);
+		const body = JSON.stringify(blocks);
 
 		expect(body).toContain('Previously: Postgres — <@U1>');
 		expect(body).toContain('planning_decide');
@@ -111,7 +100,7 @@ describe('renderCard', () => {
 			),
 		);
 
-		const body = allText(blocks);
+		const body = JSON.stringify(blocks);
 
 		expect(body).toContain('a &lt;b&gt; &amp; c');
 		expect(body).toContain('&lt;ctx&gt;');
@@ -130,7 +119,7 @@ describe('renderCard', () => {
 			),
 		);
 
-		const body = allText(blocks);
+		const body = JSON.stringify(blocks);
 
 		expect(body).toContain('&lt;a&gt;');
 		expect(body).toContain('&lt;r&gt;&amp;');
@@ -191,18 +180,6 @@ describe('renderCard limits and fallback text', () => {
 
 		expect(text).toContain('&lt;!channel&gt;');
 		expect(text).not.toContain('<!channel>');
-	});
-});
-
-describe('answerText', () => {
-	it('returns the choice label, the custom answer, or nothing', () => {
-		expect(answerText(revision({ decision }))).toBe('Postgres');
-		expect(
-			answerText(
-				revision({ decision: { ...decision, choiceId: undefined, customAnswer: 'SQLite' } }),
-			),
-		).toBe('SQLite');
-		expect(answerText(revision())).toBeUndefined();
 	});
 });
 

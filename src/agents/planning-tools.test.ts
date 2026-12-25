@@ -1,9 +1,9 @@
 import type { ToolDefinition } from '@flue/runtime';
 import * as v from 'valibot';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { jsonValueSchema, type JsonObject, type JsonValue } from '../json.ts';
-import { __resetSlackClientForTests } from '../channels/slack-reply.ts';
 import {
+	type SlackApiCall,
 	type SlackApiResponder,
 	stringParam,
 	stubSlackApi,
@@ -12,11 +12,6 @@ import { createD1PlanningStore } from '../planning/d1-decision-log.ts';
 import type { Decision, PlanningStore } from '../planning/decision-log.ts';
 import { openTestDatabase } from '../testing/d1.ts';
 import { planningTools } from './planning-tools.ts';
-
-afterEach(() => {
-	vi.unstubAllGlobals();
-	__resetSlackClientForTests();
-});
 
 const CONVERSATION = 'conv-1';
 
@@ -46,7 +41,7 @@ const failPosts: SlackApiResponder = async (call) => ({
 
 async function setup(
 	options: { token?: string; respond?: SlackApiResponder } = { token: 'xoxb-test' },
-) {
+): Promise<{ store: PlanningStore; calls: SlackApiCall[]; tools: ToolDefinition[] }> {
 	const db = await openTestDatabase();
 	const store = createD1PlanningStore(db);
 	let nextTs = 0;
@@ -227,36 +222,34 @@ describe('ask_decision', () => {
 
 describe('reword_decision', () => {
 	it('keeps an answer visible when it arrives during the reword update', async () => {
-		let store: PlanningStore | undefined;
 		let decidedDuringUpdate = false;
 
-		const { calls, tools, ...rest } = await setup({
+		const context = await setup({
 			token: 'xoxb-test',
 			respond: async (call): Promise<Record<string, JsonValue>> => {
 				if (call.method === 'chat.postMessage') return { ok: true, channel: 'C1', ts: '9.1' };
 
-				if (call.method === 'chat.update' && store && !decidedDuringUpdate) {
+				if (call.method === 'chat.update' && !decidedDuringUpdate) {
 					decidedDuringUpdate = true;
-					await store.log.decide({ cardId: 'card-1', revision: 2, decision });
+					await context.store.log.decide({ cardId: 'card-1', revision: 2, decision });
 				}
 
 				return { ok: true };
 			},
 		});
 
-		store = rest.store;
-		await run(tools, 'ask_decision', question);
-		await run(tools, 'reword_decision', {
+		await run(context.tools, 'ask_decision', question);
+		await run(context.tools, 'reword_decision', {
 			card: 'D1',
 			question: 'Which primary database?',
 			recommendation: 'Postgres',
 			choices: question.choices,
 		});
 
-		const latest = await store.log.latest('card-1');
+		const latest = await context.store.log.latest('card-1');
 		expect(latest?.decision?.choiceId).toBe('pg');
-		expect(JSON.stringify(calls.at(-1)?.params.blocks)).toContain('planning_reopen');
-		expect(stringParam(calls.at(-1) ?? { params: {} }, 'text')).toContain('Postgres');
+		expect(JSON.stringify(context.calls.at(-1)?.params.blocks)).toContain('planning_reopen');
+		expect(stringParam(context.calls.at(-1)!, 'text')).toContain('Postgres');
 	});
 
 	it('adds revision 2 and updates the card message', async () => {
@@ -281,7 +274,7 @@ describe('reword_decision', () => {
 		const update = calls.find((call) => call.method === 'chat.update');
 
 		expect(update).toMatchObject({ params: { channel: 'C1', ts: '9.1' } });
-		expect(stringParam(update ?? { params: {} }, 'text')).toContain('Which primary database?');
+		expect(stringParam(update!, 'text')).toContain('Which primary database?');
 	});
 
 	it('refuses a decided card and points to Reopen', async () => {
@@ -400,7 +393,7 @@ describe('end_planning', () => {
 			params: { channel: 'C1', thread_ts: '1.1' },
 		});
 
-		expect(stringParam(summary ?? { params: {} }, 'text')).toContain('*D1* Which database?');
+		expect(stringParam(summary!, 'text')).toContain('*D1* Which database?');
 	});
 
 	it('ends the session even when the summary cannot be posted', async () => {

@@ -4,7 +4,6 @@
  */
 import { launch, type BrowserWorker } from '@cloudflare/puppeteer';
 import * as v from 'valibot';
-import { type JsonValue, jsonValueSchema } from '../json.ts';
 
 // Browser Run session transport and the Quick Actions used for text.
 export type BrowseBrowser = BrowserWorker & {
@@ -21,10 +20,8 @@ type QuickActionOptions = {
 
 export const BROWSE_MODES = ['markdown', 'snapshot', 'screenshot'] as const;
 
-export type BrowseMode = (typeof BROWSE_MODES)[number];
-
 /** Most text a browse result hands the model. */
-export const MAX_BROWSE_TEXT = 60_000;
+const MAX_BROWSE_TEXT = 60_000;
 
 const GOTO = { timeout: 20_000, waitUntil: 'networkidle2' } as const;
 
@@ -36,7 +33,6 @@ const PREVIEW_QUALITY = 60;
 const metaSchema = v.object({
 	title: v.optional(v.string()),
 	finalUrl: v.optional(v.string()),
-	status: v.optional(v.number()),
 });
 
 const errorSchema = v.object({
@@ -62,8 +58,12 @@ export type PageText = { url: string; title: string; text: string };
 export type PageScreenshot = { url: string; png: Uint8Array; preview: Uint8Array };
 
 export async function pageMarkdown(browser: BrowseBrowser, url: string): Promise<PageText> {
-	const body = await quickJson(browser, 'markdown', { url, gotoOptions: GOTO });
-	const parsed = v.parse(v.object({ result: v.string(), meta: v.optional(metaSchema) }), body);
+	const parsed = await quickJson(
+		browser,
+		'markdown',
+		{ url, gotoOptions: GOTO },
+		v.object({ result: v.string(), meta: v.optional(metaSchema) }),
+	);
 
 	return {
 		url: parsed.meta?.finalUrl ?? url,
@@ -73,14 +73,14 @@ export async function pageMarkdown(browser: BrowseBrowser, url: string): Promise
 }
 
 export async function pageSnapshot(browser: BrowseBrowser, url: string): Promise<PageText> {
-	const body = await quickJson(browser, 'accessibilityTree', { url, gotoOptions: GOTO });
-
-	const parsed = v.parse(
+	const parsed = await quickJson(
+		browser,
+		'accessibilityTree',
+		{ url, gotoOptions: GOTO },
 		v.object({
 			result: v.object({ accessibilityTree: v.nullable(accessibilityNodeSchema) }),
 			meta: v.optional(metaSchema),
 		}),
-		body,
 	);
 
 	const tree = parsed.result.accessibilityTree;
@@ -110,7 +110,7 @@ export async function pageScreenshot(browser: BrowseBrowser, url: string): Promi
 }
 
 /** One line per node: `role "name"`, indented by depth. */
-export function accessibilityText(node: AccessibilityNode, depth = 0): string {
+function accessibilityText(node: AccessibilityNode, depth = 0): string {
 	const label = [node.role, node.name ? JSON.stringify(node.name) : '', valueText(node.value)]
 		.filter(Boolean)
 		.join(' ');
@@ -132,11 +132,12 @@ function truncate(text: string): string {
 		: text;
 }
 
-async function quickJson(
+async function quickJson<TSchema extends v.GenericSchema>(
 	browser: BrowseBrowser,
 	action: 'markdown' | 'accessibilityTree',
 	options: QuickActionOptions,
-): Promise<JsonValue> {
+	schema: TSchema,
+): Promise<v.InferOutput<TSchema>> {
 	const response = await browser.quickAction(action, options);
 
 	if (!response.ok) {
@@ -147,7 +148,7 @@ async function quickJson(
 
 	const body = await response.json();
 
-	return v.parse(jsonValueSchema, body);
+	return v.parse(schema, body);
 }
 
 async function failureMessage(response: Response): Promise<string> {

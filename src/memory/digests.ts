@@ -56,7 +56,7 @@ const digestRow = v.object({
 	created_at: v.string(),
 });
 
-// Coarse scope in SQL; callers re-check live Slack visibility (src/memory/scope.ts).
+// Coarse scope in SQL; callers must re-check live Slack visibility (planned: src/memory/scope.ts).
 // Every query using this must bind the current channel ID as parameter ?2.
 const IN_SCOPE = "(d.channel_visibility = 'public' OR d.channel_id = ?2)";
 
@@ -66,23 +66,19 @@ export const FTS_QUERY_MAX_WORDS = 32;
 
 export function ftsQuery(text: string): string | undefined {
 	const words = text.match(/[\p{L}\p{N}_]+(?:[-./][\p{L}\p{N}_]+)*/gu) ?? [];
-	const seen = new Set<string>();
-	const deduped: string[] = [];
+	const deduped = new Map<string, string>();
 
 	for (const word of words) {
 		const key = word.toLowerCase();
 
-		if (seen.has(key)) continue;
+		if (!deduped.has(key)) deduped.set(key, word);
 
-		seen.add(key);
-		deduped.push(word);
-
-		if (deduped.length === FTS_QUERY_MAX_WORDS) break;
+		if (deduped.size === FTS_QUERY_MAX_WORDS) break;
 	}
 
-	if (deduped.length === 0) return undefined;
+	if (deduped.size === 0) return undefined;
 
-	return deduped.map((word) => `"${word}"`).join(' OR ');
+	return [...deduped.values()].map((word) => `"${word}"`).join(' OR ');
 }
 
 export function createDigestStore(db: D1Database): DigestStore {

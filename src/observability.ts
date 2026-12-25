@@ -1,6 +1,6 @@
 import type { SlackSignal } from './channels/admit.ts';
 
-export type SlackAdmissionEvent = {
+type SlackAdmissionEvent = {
 	event_name: 'slack_admission';
 	outcome: 'dispatched' | 'deduplicated' | 'refused' | 'dropped' | 'failed';
 	conversation_id: string;
@@ -20,14 +20,10 @@ export type SlackAdmissionEvent = {
 
 /** Emit only bounded, application-owned admission metadata. Never include Slack or model content. */
 export function emitSemanticEvent(event: SlackAdmissionEvent): void {
-	try {
-		console.info({
-			schema_version: 1,
-			service: 'slack-agent',
-			timestamp: new Date().toISOString(),
-			...event,
-		});
-	} catch {
-		// Logging is best effort and must not affect the request or agent outcome.
-	}
+	console.info({
+		schema_version: 1,
+		service: 'slack-agent',
+		timestamp: new Date().toISOString(),
+		...event,
+	});
 }

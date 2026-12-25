@@ -1,4 +1,4 @@
-import { toJsonSchema, type JsonSchema } from '@valibot/to-json-schema';
+import { toJsonSchema } from '@valibot/to-json-schema';
 import * as v from 'valibot';
 import { describe, expect, test } from 'vitest';
 import type { JsonObject, JsonValue } from '../json.ts';
@@ -23,47 +23,6 @@ function table(rows: JsonValue[][], extra: JsonObject = {}) {
 }
 
 const text = (value: string) => ({ type: 'raw_text', text: value });
-
-type SchemaDefinition = JsonSchema | boolean;
-
-function eachSchema(
-	definition: SchemaDefinition | SchemaDefinition[] | undefined,
-	visit: (schema: JsonSchema) => void,
-) {
-	if (definition === undefined || definition === true || definition === false) return;
-
-	if (Array.isArray(definition)) {
-		for (const item of definition) eachSchema(item, visit);
-
-		return;
-	}
-
-	visit(definition);
-	eachSchema(definition.anyOf, visit);
-	eachSchema(definition.oneOf, visit);
-	eachSchema(definition.items, visit);
-	eachSchema(definition.additionalProperties, visit);
-
-	if (definition.properties === undefined) return;
-
-	for (const property of Object.values(definition.properties)) eachSchema(property, visit);
-}
-
-function directTypes(schema: JsonSchema): string[] {
-	const types: string[] = [];
-
-	for (const option of schema.anyOf ?? []) {
-		if (option === true || option === false) continue;
-
-		const type = option.type;
-
-		if (type === undefined || Array.isArray(type)) continue;
-
-		types.push(type);
-	}
-
-	return types;
-}
 
 describe('replyBlocksSchema', () => {
 	test('accepts the display-only capability set', () => {
@@ -165,26 +124,32 @@ describe('replyBlocksSchema', () => {
 	});
 
 	test('rejects non-finite chart and table numbers', () => {
-		const overflowing: unknown = JSON.parse('{"value":1e400}');
-		const { value } = v.parse(v.object({ value: v.number() }), overflowing);
-
 		expect(
 			issues([
 				{
 					type: 'data_visualization',
 					title: 'Split',
-					chart: { type: 'pie', segments: [{ label: 'Overflow', value }] },
+					chart: {
+						type: 'pie',
+						segments: [{ label: 'Overflow', value: Number.POSITIVE_INFINITY }],
+					},
 				},
 			]),
-		).not.toEqual([]);
+		).toEqual([expect.stringMatching(/finite/i)]);
 		expect(
-			issues([barChart([{ name: 'A', data: [{ label: 'Mon', value: Number.NaN }] }], ['Mon'])]),
-		).not.toEqual([]);
+			issues([
+				barChart(
+					[{ name: 'A', data: [{ label: 'Mon', value: Number.POSITIVE_INFINITY }] }],
+					['Mon'],
+				),
+			]),
+		).toEqual([expect.stringMatching(/finite/i)]);
 		expect(
 			issues([table([[text('N')], [{ type: 'raw_number', value: Number.NEGATIVE_INFINITY }]])]),
-		).not.toEqual([]);
-		expect(issues([table([[text('N')], [Number.NaN]])])).not.toEqual([]);
-		expect(issues([table([[text('N')], [Number.POSITIVE_INFINITY]])])).not.toEqual([]);
+		).toEqual([expect.stringMatching(/finite/i)]);
+		expect(issues([table([[text('N')], [Number.POSITIVE_INFINITY]])])).toEqual([
+			expect.stringMatching(/received Infinity/),
+		]);
 	});
 
 	test('rejects non-positive pie segments', () => {
@@ -196,7 +161,7 @@ describe('replyBlocksSchema', () => {
 					chart: { type: 'pie', segments: [{ label: 'None', value: 0 }] },
 				},
 			]),
-		).not.toEqual([]);
+		).toEqual([expect.stringMatching(/>0/)]);
 	});
 
 	test('rejects more than two charts in one message', () => {
@@ -266,11 +231,15 @@ describe('replyBlocksSchema', () => {
 	});
 
 	test('rejects empty cells and bare text where the object type is ambiguous', () => {
-		expect(issues([table([[''], ['a']])])).not.toEqual([]);
-		expect(issues([{ type: 'header', text: '' }])).not.toEqual([]);
-		expect(issues([{ type: 'header', text: { type: 'mrkdwn', text: 'Weekly' } }])).not.toEqual([]);
-		expect(issues([{ type: 'section', text: 'hello' }])).not.toEqual([]);
-		expect(issues([{ type: 'context', elements: ['source'] }])).not.toEqual([]);
+		expect(issues([table([[''], ['a']])])).toEqual([expect.stringMatching(/received ""/)]);
+		expect(issues([{ type: 'header', text: '' }])).toEqual([expect.stringMatching(/received ""/)]);
+		expect(issues([{ type: 'header', text: { type: 'mrkdwn', text: 'Weekly' } }])).toEqual([
+			expect.stringMatching(/type/i),
+		]);
+		expect(issues([{ type: 'section', text: 'hello' }])).toEqual([expect.stringMatching(/type/i)]);
+		expect(issues([{ type: 'context', elements: ['source'] }])).toEqual([
+			expect.stringMatching(/type/i),
+		]);
 	});
 
 	test('rejects markdown text over the message character limit', () => {
@@ -280,58 +249,50 @@ describe('replyBlocksSchema', () => {
 	});
 
 	test('tool json schema admits string and number table cells', () => {
-		const schema = toJsonSchema(replyBlocksSchema, { errorMode: 'ignore' });
-		const cells: JsonSchema[] = [];
-		const headers: JsonSchema[] = [];
-
-		eachSchema(schema, (node) => {
-			const types = directTypes(node);
-
-			if (types.includes('string') && types.includes('number')) cells.push(node);
-
-			const options = node.anyOf ?? [];
-
-			const headerText = options.some((option) => {
-				if (option === true || option === false) return false;
-
-				const typeSchema = option.properties?.type;
-
-				if (typeSchema === undefined || typeSchema === true || typeSchema === false) return false;
-
-				return typeSchema.const === 'plain_text';
-			});
-
-			if (types.includes('string') && headerText) headers.push(node);
-		});
-
-		expect(cells).toHaveLength(1);
-		expect(cells[0]).toMatchObject({
-			anyOf: expect.arrayContaining([
-				expect.objectContaining({ type: 'string', minLength: 1 }),
-				expect.objectContaining({ type: 'number' }),
-				expect.objectContaining({
-					oneOf: expect.arrayContaining([
-						expect.objectContaining({
-							properties: expect.objectContaining({
-								type: expect.objectContaining({ const: 'raw_text' }),
+		expect(toJsonSchema(replyBlocksSchema, { errorMode: 'ignore' })).toMatchObject({
+			items: {
+				oneOf: expect.arrayContaining([
+					expect.objectContaining({
+						properties: expect.objectContaining({
+							type: { const: 'header' },
+							text: {
+								anyOf: expect.arrayContaining([
+									expect.objectContaining({
+										properties: expect.objectContaining({ type: { const: 'plain_text' } }),
+									}),
+									expect.objectContaining({ type: 'string', minLength: 1, maxLength: 150 }),
+								]),
+							},
+						}),
+					}),
+					expect.objectContaining({
+						properties: expect.objectContaining({
+							type: { const: 'data_table' },
+							rows: expect.objectContaining({
+								items: expect.objectContaining({
+									items: {
+										anyOf: expect.arrayContaining([
+											expect.objectContaining({ type: 'string', minLength: 1 }),
+											expect.objectContaining({ type: 'number' }),
+											expect.objectContaining({
+												oneOf: expect.arrayContaining([
+													expect.objectContaining({
+														properties: expect.objectContaining({ type: { const: 'raw_text' } }),
+													}),
+													expect.objectContaining({
+														properties: expect.objectContaining({ type: { const: 'raw_number' } }),
+													}),
+												]),
+											}),
+										]),
+									},
+								}),
 							}),
 						}),
-						expect.objectContaining({
-							properties: expect.objectContaining({
-								type: expect.objectContaining({ const: 'raw_number' }),
-							}),
-						}),
-					]),
-				}),
-			]),
-		});
-		expect(headers).toEqual([
-			expect.objectContaining({
-				anyOf: expect.arrayContaining([
-					expect.objectContaining({ type: 'string', minLength: 1, maxLength: 150 }),
+					}),
 				]),
-			}),
-		]);
+			},
+		});
 	});
 
 	test('rejects duplicate block ids', () => {

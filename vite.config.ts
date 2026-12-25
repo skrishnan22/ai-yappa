@@ -3,9 +3,10 @@ import { flue, flueWorkerConfig } from '@flue/vite';
 import { defineConfig, loadEnv } from 'vite';
 
 function hostnameFromEnv(value: string | undefined): string | undefined {
-	if (!value) return undefined;
-	const trimmed = value.trim();
+	const trimmed = value?.trim();
+
 	if (!trimmed) return undefined;
+
 	try {
 		return new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`).hostname;
 	} catch {

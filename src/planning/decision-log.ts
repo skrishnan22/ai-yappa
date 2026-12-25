@@ -1,4 +1,4 @@
-export type CardChoice = { id: string; label: string };
+type CardChoice = { id: string; label: string };
 
 export type CardWording = {
 	question: string;
@@ -23,7 +23,7 @@ export type CardRevision = CardWording & {
 	conversationId: string;
 	channelId: string;
 	threadTs: string;
-	messageTs?: string;
+	messageTs?: string; // when the card was posted before it was saved
 	createdAt: string;
 	decision?: Decision;
 };
@@ -31,14 +31,7 @@ export type CardRevision = CardWording & {
 // One card: its latest revision is its state; earlier revisions are history.
 export type Card = { label: string; latest: CardRevision; history: CardRevision[] };
 
-export type NewCard = CardWording & {
-	cardId: string;
-	conversationId: string;
-	channelId: string;
-	threadTs: string;
-	messageTs?: string; // when the card was posted before it was saved
-	createdAt: string;
-};
+export type NewCard = Omit<CardRevision, 'revision' | 'decision'>;
 
 export type DecisionLog = {
 	ask(card: NewCard): Promise<CardRevision>; // inserts revision 1 only if no card is unanswered
@@ -47,7 +40,7 @@ export type DecisionLog = {
 	decide(args: { cardId: string; revision: number; decision: Decision }): Promise<boolean>;
 	// Inserts revision+1 with the same wording and no decision, only when `revision`
 	// is the card's latest and is decided. Undefined otherwise, or when a
-	// concurrent writer took revision+1.
+	// concurrent reopen already inserted revision+1.
 	reopen(args: {
 		cardId: string;
 		revision: number;

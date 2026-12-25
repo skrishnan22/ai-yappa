@@ -1,13 +1,22 @@
 import * as v from 'valibot';
 import type { JsonObject } from '../json.ts';
 import type { D1Database, D1Value } from '../memory/d1.ts';
-import type { Automation, AutomationFields, AutomationRun, AutomationStore } from './automation.ts';
+import {
+	AUTOMATION_KINDS,
+	AUTOMATION_SCOPES,
+	AUTOMATION_STATUSES,
+	RUN_STATUSES,
+	type Automation,
+	type AutomationFields,
+	type AutomationRun,
+	type AutomationStore,
+} from './automation.ts';
 
 const automationRowSchema = v.object({
 	id: v.string(),
-	kind: v.picklist(['agent', 'reminder']),
+	kind: v.picklist(AUTOMATION_KINDS),
 	owner_user_id: v.string(),
-	scope: v.picklist(['personal', 'channel']),
+	scope: v.picklist(AUTOMATION_SCOPES),
 	destination_channel_id: v.string(),
 	repo: v.nullable(v.string()),
 	title: v.string(),
@@ -17,7 +26,7 @@ const automationRowSchema = v.object({
 	timezone: v.string(),
 	next_run_at: v.nullable(v.string()),
 	last_scheduled_at: v.nullable(v.string()),
-	status: v.picklist(['active', 'paused', 'blocked', 'completed', 'deleted']),
+	status: v.picklist(AUTOMATION_STATUSES),
 	consecutive_failures: v.number(),
 	created_at: v.string(),
 	updated_at: v.string(),
@@ -26,7 +35,7 @@ const automationRowSchema = v.object({
 const runRowSchema = v.object({
 	automation_id: v.string(),
 	fire_time: v.string(),
-	status: v.picklist(['claimed', 'dispatched', 'posted', 'failed', 'succeeded']),
+	status: v.picklist(RUN_STATUSES),
 	conversation_id: v.nullable(v.string()),
 	submission_id: v.nullable(v.string()),
 	reason: v.nullable(v.string()),

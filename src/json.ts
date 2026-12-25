@@ -1,10 +1,10 @@
 import * as v from 'valibot';
 
-export type JsonPrimitive = string | number | boolean | null;
+type JsonPrimitive = string | number | boolean | null;
 
 export type JsonObject = { readonly [key: string]: JsonValue };
 
-export type JsonArray = JsonValue[];
+type JsonArray = JsonValue[];
 
 export type JsonValue = JsonPrimitive | JsonObject | JsonArray;
 
@@ -19,9 +19,7 @@ export const jsonValueSchema: v.GenericSchema<JsonValue> = v.lazy(() =>
 	]),
 );
 
-export const jsonObjectSchema: v.GenericSchema<JsonObject> = v.lazy(() =>
-	v.record(v.string(), jsonValueSchema),
-);
+export const jsonObjectSchema: v.GenericSchema<JsonObject> = v.record(v.string(), jsonValueSchema);
 
 export function parsedOutput<TSchema extends v.GenericSchema>(
 	schema: TSchema,

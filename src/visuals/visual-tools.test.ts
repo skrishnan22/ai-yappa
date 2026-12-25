@@ -1,24 +1,16 @@
 import { describe, expect, test } from 'vitest';
-import { createArtifactStore, type ArtifactBucket } from './artifact-store.ts';
+import { memoryBucket } from '../testing/artifact-bucket.ts';
+import { createArtifactStore } from './artifact-store.ts';
 import type { BrowseBrowser } from './browse.ts';
 import { RenderError } from './render.ts';
 import { visualTools, type RenderVisual } from './visual-tools.ts';
-
-const bucket: ArtifactBucket = {
-	async put(key) {
-		return { key };
-	},
-	async get() {
-		return null;
-	},
-};
 
 function tools({ render, browser }: { render?: RenderVisual; browser?: BrowseBrowser }) {
 	const [renderTool, browseTool] = visualTools({
 		conversationId: 'conv',
 		render: render ?? (() => Promise.reject(new Error('unused'))),
 		browser: browser ?? { fetch, quickAction: () => Promise.reject(new Error('unused')) },
-		artifacts: createArtifactStore(bucket),
+		artifacts: createArtifactStore(memoryBucket()),
 		modelSeesImages: true,
 	});
 

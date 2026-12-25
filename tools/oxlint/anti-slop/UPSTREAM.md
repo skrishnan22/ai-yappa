@@ -7,12 +7,11 @@ Copied via the local `install-anti-slop` skill (`~/.agents/skills/install-anti-s
 Installed plugin paths:
 
 - Generic entry: `tools/oxlint/anti-slop/index.ts` (registered as `anti-slop`)
-- Effect entry: `tools/oxlint/anti-slop/effect/index.ts` (copied, not registered)
 
 ## Intentional deviations
 
-- No edits to the copied plugin source.
-- Effect rules are not enabled: this repository has no direct `effect` dependency.
+- No edits to the remaining copied plugin source.
+- `effect/` was intentionally removed because this repository has no `effect` dependency.
 - Oxlint ignores keep existing `**/node_modules` and `**/dist`, plus agent-tooling directories from the install skill, plus project-local `.pr-lens/**` and `.superpowers/**`.
 - Existing `eslint-js` plugin, categories, and rule overrides in `.oxlintrc.json` are unchanged.
 

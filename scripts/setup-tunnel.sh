@@ -9,16 +9,12 @@ write_hostname() {
 	if [ -f "$ROOT/.env" ] && grep -q '^TUNNEL_HOSTNAME=' "$ROOT/.env"; then
 		TMP="$(mktemp)"
 		awk -v host="$host" '
-			BEGIN { done = 0 }
-			/^TUNNEL_HOSTNAME=/ { print "TUNNEL_HOSTNAME=" host; done = 1; next }
+			/^TUNNEL_HOSTNAME=/ { print "TUNNEL_HOSTNAME=" host; next }
 			{ print }
-			END { if (!done) print "TUNNEL_HOSTNAME=" host }
 		' "$ROOT/.env" > "$TMP"
 		mv "$TMP" "$ROOT/.env"
-	elif [ -f "$ROOT/.env" ]; then
-		printf '\nTUNNEL_HOSTNAME=%s\n' "$host" >> "$ROOT/.env"
 	else
-		printf 'TUNNEL_HOSTNAME=%s\n' "$host" > "$ROOT/.env"
+		printf '\nTUNNEL_HOSTNAME=%s\n' "$host" >> "$ROOT/.env"
 	fi
 }
 
@@ -41,13 +37,8 @@ if [ -n "$HOSTNAME" ]; then
 	HOSTNAME="${HOSTNAME%/}"
 	case "$HOSTNAME" in
 		*.ngrok-free.app | *.ngrok-free.dev) ;;
-		*.ngrok.app | *.ngrok.dev | *.ngrok.pizza)
-			echo "$HOSTNAME needs a paid ngrok plan."
-			echo "Omit the hostname to use the free assigned domain instead."
-			exit 1
-			;;
 		*)
-			echo "Pass nothing, or your assigned *.ngrok-free.app host from https://dashboard.ngrok.com/domains"
+			echo "Paid ngrok domains (*.ngrok.app, *.ngrok.dev) need a paid plan. Pass nothing, or your assigned *.ngrok-free.app host from https://dashboard.ngrok.com/domains"
 			exit 1
 			;;
 	esac
@@ -87,6 +78,9 @@ if (tunnel) process.stdout.write(new URL(tunnel.public_url).hostname);
 	done
 
 	trap - EXIT INT TERM
+	if [ -z "$HOSTNAME" ] && [ -s "$LOG" ]; then
+		cat "$LOG" >&2
+	fi
 	cleanup
 
 	if [ -z "$HOSTNAME" ]; then

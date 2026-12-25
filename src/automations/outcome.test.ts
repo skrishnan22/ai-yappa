@@ -1,31 +1,13 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
-import { __resetSlackClientForTests, getSlackClient } from '../channels/slack-reply.ts';
+import { describe, expect, test } from 'vitest';
+import { getSlackClient } from '../channels/slack-reply.ts';
 import { stringParam, stubSlackApi } from '../channels/testing/slack-api-stub.ts';
 import { openTestDatabase } from '../testing/d1.ts';
-import type { AutomationStore, NewAutomation } from './automation.ts';
+import type { AutomationStore } from './automation.ts';
 import { createD1AutomationStore } from './d1-automation-store.ts';
 import { recordRunSettled } from './outcome.ts';
+import { newAutomation } from './testing/fixture.ts';
 
 const AT = '2026-10-14T04:00:00.000Z';
-
-const digest: NewAutomation = {
-	id: 'a1',
-	kind: 'agent',
-	title: 'Digest',
-	prompt: 'AI news',
-	scope: 'personal',
-	destinationChannelId: 'D_OWNER',
-	schedule: { kind: 'recurring', cron: '0 9 * * *' },
-	timezone: 'Asia/Kolkata',
-	ownerUserId: 'U_OWNER',
-	nextRunAt: AT,
-	createdAt: AT,
-};
-
-afterEach(() => {
-	vi.unstubAllGlobals();
-	__resetSlackClientForTests();
-});
 
 async function setup() {
 	const db = await openTestDatabase();
@@ -34,7 +16,18 @@ async function setup() {
 	// conversations.open reads `channel`; chat.postMessage reads `ts`.
 	const calls = stubSlackApi(async () => ({ ok: true, channel: { id: 'D_OWNER' }, ts: '1.1' }));
 
-	await store.automations.create(digest);
+	await store.automations.create(
+		newAutomation({
+			title: 'Digest',
+			prompt: 'AI news',
+			scope: 'personal',
+			destinationChannelId: 'D_OWNER',
+			repo: undefined,
+			schedule: { kind: 'recurring', cron: '0 9 * * *' },
+			nextRunAt: AT,
+			createdAt: AT,
+		}),
+	);
 
 	return { store, calls, slack: getSlackClient('xoxb-test') };
 }

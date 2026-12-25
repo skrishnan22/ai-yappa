@@ -1,4 +1,3 @@
-import type { FlueObservation } from '@flue/runtime';
 import * as v from 'valibot';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createLangfuseExporter, type OtlpSpan } from './langfuse-export.ts';
@@ -33,10 +32,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function observed(event: FlueObservation): FlueObservation {
-	return event;
-}
-
 function recorder() {
 	const spans: OtlpSpan[] = [];
 	const headers: Headers[] = [];
@@ -63,18 +58,18 @@ describe('createLangfuseExporter', () => {
 		const args = { text: 'hi', blocks: [{ type: 'data_table' }] };
 
 		await exportSpan(
-			observed({
+			{
 				...envelope,
 				timestamp: '2026-09-23T19:22:00.000Z',
 				type: 'tool_start',
 				toolName: 'reply_in_slack_thread',
 				toolCallId: 'call-1',
 				args,
-			}),
+			},
 			context,
 		);
 		await exportSpan(
-			observed({
+			{
 				...envelope,
 				timestamp: '2026-09-23T19:22:00.004Z',
 				type: 'tool',
@@ -84,18 +79,18 @@ describe('createLangfuseExporter', () => {
 				durationMs: 4,
 				result: { content: [{ type: 'text', text: 'rejected' }] },
 				errorInfo: { type: 'tool_input_validation', message: 'rows[0][0]: expected object' },
-			}),
+			},
 			context,
 		);
 		await exportSpan(
-			observed({
+			{
 				...envelope,
 				timestamp: '2026-09-23T19:26:42.000Z',
 				type: 'operation',
 				operationKind: 'prompt',
 				durationMs: 313_000,
 				isError: false,
-			}),
+			},
 			context,
 		);
 
@@ -129,18 +124,18 @@ describe('createLangfuseExporter', () => {
 		const lastMessage = { role: 'user', content: 'how long did lint take?' } as const;
 
 		await exportSpan(
-			observed({
+			{
 				...envelope,
 				timestamp: '2026-09-23T19:21:40.000Z',
 				type: 'turn_request',
 				turnId: 'turn-1',
 				purpose: 'agent',
 				request: { ...request, input: { systemPrompt: 'secret', messages: [lastMessage] } },
-			}),
+			},
 			context,
 		);
 		await exportSpan(
-			observed({
+			{
 				...envelope,
 				timestamp: '2026-09-23T19:21:47.000Z',
 				type: 'turn',
@@ -159,7 +154,7 @@ describe('createLangfuseExporter', () => {
 						cost: { input: 0.1, output: 0.2, cacheRead: 0.01, cacheWrite: 0, total: 0.31 },
 					},
 				},
-			}),
+			},
 			context,
 		);
 
@@ -186,14 +181,14 @@ describe('createLangfuseExporter', () => {
 
 		await expect(
 			exportSpan(
-				observed({
+				{
 					...envelope,
 					timestamp: '2026-09-23T19:26:42.000Z',
 					type: 'operation',
 					operationKind: 'prompt',
 					durationMs: 1,
 					isError: false,
-				}),
+				},
 				context,
 			),
 		).resolves.toBeUndefined();

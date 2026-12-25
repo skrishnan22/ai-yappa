@@ -25,22 +25,11 @@ const CODEX_PROVIDER_ID = 'openai-codex';
 
 const SLACK_REQUEST_TIMEOUT_MS = 10_000;
 
-const nonEmpty = v.pipe(v.string(), v.minLength(1));
-
-const seedSchema = v.object({
-	access: nonEmpty,
-	refresh: nonEmpty,
-	expires: v.number(),
-	accountId: nonEmpty,
-});
-
 const storedCodexCredentialSchema = v.looseObject({
 	type: v.literal('oauth'),
 	expires: v.number(),
 	accountId: v.string(),
 });
-
-export type CodexCredentialSeed = v.InferInput<typeof seedSchema>;
 
 // The object's single alarm, which drives device-code polling.
 export interface LoginAlarm {
@@ -130,20 +119,6 @@ export class CodexAuthService {
 		if (login) return { state: 'pending_login', expires: login.deadline };
 
 		return { state: 'disconnected' };
-	}
-
-	async seed(credential: CodexCredentialSeed): Promise<CodexAuthStatus> {
-		const { access, refresh, expires, accountId } = v.parse(seedSchema, credential);
-
-		await this.#store.modify(CODEX_PROVIDER_ID, async () => ({
-			type: 'oauth',
-			access,
-			refresh,
-			expires,
-			accountId,
-		}));
-
-		return this.status();
 	}
 
 	// Starts a device-code login, replacing any pending one. An existing

@@ -93,7 +93,7 @@ Operations:
   the submitter is told to review the current card. The first submission wins.
 - **Reopen** inserts revision n+1 with the same question and no decision. The
   previous revision keeps its answer, actor, timestamp, and reasoning. Concurrent
-  reopens collide on the primary key; one wins.
+  reopens are serialized by the revision = MAX(revision) guard; one wins.
 - **Rewording** by Yappa also inserts a new revision, so a modal opened on the old
   wording is refused.
 

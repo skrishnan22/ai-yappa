@@ -1,12 +1,12 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { pageScreenshot } from './browse.ts';
 
 const { close, screenshot } = vi.hoisted(() => ({
 	close: vi.fn<() => Promise<void>>(async () => {}),
-	screenshot: vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([3])),
+	screenshot: vi.fn<() => Promise<Uint8Array>>(),
 }));
 
-// oxlint-disable-next-line anti-slop/no-module-mocking -- Browser Run is an external service; each page represents a distinct capture.
+// oxlint-disable-next-line anti-slop/no-module-mocking -- Browser Run is an external service.
 vi.mock('@cloudflare/puppeteer', () => ({
 	launch: async () => ({
 		newPage: async () => ({
@@ -17,8 +17,6 @@ vi.mock('@cloudflare/puppeteer', () => ({
 		close,
 	}),
 }));
-
-afterEach(() => vi.clearAllMocks());
 
 test('closes the browser when screenshot capture fails', async () => {
 	screenshot.mockRejectedValueOnce(new Error('Capture failed'));

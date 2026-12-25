@@ -11,7 +11,7 @@ const ENDPOINT = 'https://us.cloud.langfuse.com/api/public/otel/v1/traces';
 
 const CONTENT_LIMIT = 16_000;
 
-export type ExportContext = { instanceId: string; agentName: string | undefined };
+type ExportContext = { instanceId: string; agentName: string | undefined };
 
 type Pending = { toolArgs: Map<string, string>; turnInputs: Map<string, string> };
 
@@ -138,7 +138,7 @@ function draft(event: FlueObservation, pending: Pending): SpanDraft | null {
 	}
 }
 
-export async function toOtlpSpan(
+async function toOtlpSpan(
 	event: FlueObservation,
 	context: ExportContext,
 	pending: Pending,
