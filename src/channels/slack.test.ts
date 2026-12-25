@@ -159,6 +159,8 @@ function recordingRuntime(exists = true) {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	__resetSlackClientForTests();
 });
@@ -203,6 +205,53 @@ describe('Slack ingress', () => {
 		expect(dispatchRequests[1]?.message).toMatchObject({
 			attributes: { eventId: 'Ev-follow-up', userId: FOLLOW_UP_USER },
 		});
+	});
+
+	test('dispatches without thread history when Slack never answers', async () => {
+		vi.useFakeTimers();
+		// Fake timers do not reach AbortSignal.timeout.
+		vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+
+			return controller.signal;
+		});
+		const { runtime, dispatchRequests } = recordingRuntime();
+		let historyCalls = 0;
+
+		vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+			historyCalls++;
+
+			return new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+					once: true,
+				});
+			});
+		});
+		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
+		const start = Date.now();
+
+		const response = channel.route().fetch(
+			signedEventRequest(
+				eventPayload({
+					eventId: 'Ev-hung-history',
+					type: 'app_mention',
+					user: THREAD_STARTER,
+					text: '<@UBOT> start',
+					ts: THREAD_TS,
+				}),
+			),
+		);
+
+		for (let step = 0; step < 60 && dispatchRequests.length === 0; step++) {
+			await vi.advanceTimersByTimeAsync(50);
+		}
+
+		expect((await response).status).toBe(200);
+		expect(Date.now() - start).toBeLessThan(3000);
+		expect(historyCalls).toBe(1);
+		expect(dispatchRequests).toHaveLength(1);
+		expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
 	});
 
 	test('leaves model arguments untouched on a later app mention', async () => {

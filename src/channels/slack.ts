@@ -83,9 +83,22 @@ async function dispatchAttributes(
 	return { ...buildSignalAttributes(eventId, userId, threadContext), modelRoute };
 }
 
-// A shared deadline bounds every page of history; rate limits must not pause dispatch.
-function planningSlackClient(token: string): SlackBotClient {
-	const signal = AbortSignal.timeout(2000);
+// Slack redelivers an event not acked within 3 s, and ingress acks only after
+// dispatch, so the history read gets most of that budget.
+const THREAD_HISTORY_DEADLINE_MS = 2500;
+
+const PLANNING_DEADLINE_MS = 2000;
+
+// One deadline, started here, bounds every call the client makes, each page of
+// history included. No retries; rate limits fail instead of pausing dispatch.
+function boundedSlackClient({
+	token,
+	deadlineMs,
+}: {
+	token: string;
+	deadlineMs: number;
+}): SlackBotClient {
+	const signal = AbortSignal.timeout(deadlineMs);
 
 	return new WebClient(token, {
 		fetch: (url, init) => slackFetch(url, { ...init, signal }),
@@ -117,7 +130,7 @@ async function continuePlanning({
 		const modelRoute = await modelRouteForDispatch(codexAuth);
 
 		const attributes = await dispatchAttributes(
-			planningSlackClient(env.SLACK_BOT_TOKEN),
+			boundedSlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: PLANNING_DEADLINE_MS }),
 			thread,
 			eventId,
 			userId,
@@ -164,7 +177,10 @@ export function createSlackChannelForEnv(
 			? ({ c, payload }) =>
 					handlePlanningInteraction(payload, {
 						store: planning,
-						slack: planningSlackClient(env.SLACK_BOT_TOKEN),
+						slack: boundedSlackClient({
+							token: env.SLACK_BOT_TOKEN,
+							deadlineMs: PLANNING_DEADLINE_MS,
+						}),
 						workspaceTeamOf: (id) => channel.parseInstanceId(id).teamId,
 						continueConversation: (continuation) =>
 							continuePlanning({ channel, env, codexAuth, runtime, continuation }),
@@ -364,7 +380,7 @@ async function admitThread({
 			}
 
 			const attributes = await dispatchAttributes(
-				getSlackClient(env.SLACK_BOT_TOKEN),
+				boundedSlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: THREAD_HISTORY_DEADLINE_MS }),
 				thread,
 				eventId,
 				userId,
