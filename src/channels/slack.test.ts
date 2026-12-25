@@ -8,6 +8,7 @@ import { openTestDatabase } from '../testing/d1.ts';
 import type { SlackRuntime } from './slack.ts';
 import { createSlackChannelForEnv } from './slack.ts';
 import { __resetSlackClientForTests } from './slack-reply.ts';
+import { THREAD_CONTEXT_TRUNCATED_NOTE } from './thread-context.ts';
 import { stringParam, stubSlackApi } from './testing/slack-api-stub.ts';
 import type { CodexAuthControl } from '../integrations/codex-auth/codex-auth.ts';
 
@@ -207,51 +208,163 @@ describe('Slack ingress', () => {
 		});
 	});
 
-	test('dispatches without thread history when Slack never answers', async () => {
-		vi.useFakeTimers();
-		// Fake timers do not reach AbortSignal.timeout.
-		vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-			const controller = new AbortController();
-			setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+	describe('thread history deadline', () => {
+		// Slack redelivers an event it has not seen acked by then.
+		const SLACK_ACK_WINDOW_MS = 3000;
 
-			return controller.signal;
-		});
-		const { runtime, dispatchRequests } = recordingRuntime();
-		let historyCalls = 0;
+		// Fake timers do not reach AbortSignal.timeout; route it through setTimeout.
+		function fakeTimersWithAbortTimeout(): void {
+			vi.useFakeTimers();
+			vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+				const controller = new AbortController();
+				setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
 
-		vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
-			historyCalls++;
+				return controller.signal;
+			});
+		}
 
-			return new Promise<Response>((_resolve, reject) => {
+		// Like workerd's fetch: a pending request rejects when its signal aborts.
+		function rejectOnAbort<T>(init: RequestInit | undefined): Promise<T> {
+			return new Promise<T>((_resolve, reject) => {
 				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
 					once: true,
 				});
 			});
-		});
-		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
-		const start = Date.now();
-
-		const response = channel.route().fetch(
-			signedEventRequest(
-				eventPayload({
-					eventId: 'Ev-hung-history',
-					type: 'app_mention',
-					user: THREAD_STARTER,
-					text: '<@UBOT> start',
-					ts: THREAD_TS,
-				}),
-			),
-		);
-
-		for (let step = 0; step < 60 && dispatchRequests.length === 0; step++) {
-			await vi.advanceTimersByTimeAsync(50);
 		}
 
-		expect((await response).status).toBe(200);
-		expect(Date.now() - start).toBeLessThan(3000);
-		expect(historyCalls).toBe(1);
-		expect(dispatchRequests).toHaveLength(1);
-		expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
+		async function mentionAndWait(
+			runtime: SlackRuntime,
+			dispatchRequests: unknown[],
+		): Promise<{ status: number; elapsedMs: number }> {
+			const channel = createSlackChannelForEnv(env, codexAuth, runtime);
+			const start = Date.now();
+
+			const response = channel.route().fetch(
+				signedEventRequest(
+					eventPayload({
+						eventId: 'Ev-history-deadline',
+						type: 'app_mention',
+						user: THREAD_STARTER,
+						text: '<@UBOT> start',
+						ts: THREAD_TS,
+					}),
+				),
+			);
+
+			for (let step = 0; step < 100 && dispatchRequests.length === 0; step++) {
+				await vi.advanceTimersByTimeAsync(50);
+			}
+
+			const elapsedMs = Date.now() - start;
+
+			return { status: (await response).status, elapsedMs };
+		}
+
+		test('dispatches without context when Slack never answers', async () => {
+			fakeTimersWithAbortTimeout();
+			const { runtime, dispatchRequests } = recordingRuntime();
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				return rejectOnAbort<Response>(init);
+			});
+
+			const { status, elapsedMs } = await mentionAndWait(runtime, dispatchRequests);
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+			expect(historyCalls).toBe(1);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
+		});
+
+		test('dispatches the pages that arrived when the deadline cuts a page mid-body', async () => {
+			fakeTimersWithAbortTimeout();
+			let unhandled = 0;
+
+			const onUnhandled = () => {
+				unhandled++;
+			};
+
+			process.on('unhandledRejection', onUnhandled);
+			const { runtime, dispatchRequests } = recordingRuntime();
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				if (historyCalls === 1) {
+					return Promise.resolve(
+						Response.json({
+							ok: true,
+							messages: [
+								{ user: THREAD_STARTER, text: 'please fix the login' },
+								{ user: FOLLOW_UP_USER, text: 'it 500s' },
+							],
+							response_metadata: { next_cursor: 'page-2' },
+						}),
+					);
+				}
+
+				// Headers arrive; the body stalls until the deadline errors it.
+				const body = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode('{"ok":true,"messages":['));
+						init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+							once: true,
+						});
+					},
+				});
+
+				return Promise.resolve(
+					new Response(body, { headers: { 'content-type': 'application/json' } }),
+				);
+			});
+
+			try {
+				const { status, elapsedMs } = await mentionAndWait(runtime, dispatchRequests);
+				vi.useRealTimers();
+				await new Promise((resolve) => setTimeout(resolve, 10));
+
+				expect(status).toBe(200);
+				expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+				expect(historyCalls).toBe(2);
+				expect(unhandled).toBe(0);
+				expect(dispatchRequests[0]?.message).toMatchObject({
+					attributes: {
+						threadContext: `<@${THREAD_STARTER}>: please fix the login\n<@${FOLLOW_UP_USER}>: it 500s\n${THREAD_CONTEXT_TRUNCATED_NOTE}`,
+					},
+				});
+			} finally {
+				process.off('unhandledRejection', onUnhandled);
+			}
+		});
+
+		test('counts slow admission work against the budget', async () => {
+			fakeTimersWithAbortTimeout();
+			const { runtime, dispatchRequests } = recordingRuntime();
+
+			const slowRuntime: SlackRuntime = {
+				...runtime,
+				getAgentInstance: async (...args) => {
+					await new Promise((resolve) => setTimeout(resolve, 1500));
+
+					return runtime.getAgentInstance(...args);
+				},
+			};
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) =>
+				rejectOnAbort<Response>(init),
+			);
+
+			const { status, elapsedMs } = await mentionAndWait(slowRuntime, dispatchRequests);
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+			expect(dispatchRequests).toHaveLength(1);
+		});
 	});
 
 	test('leaves model arguments untouched on a later app mention', async () => {

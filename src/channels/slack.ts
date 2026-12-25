@@ -84,8 +84,9 @@ async function dispatchAttributes(
 }
 
 // Slack redelivers an event not acked within 3 s, and ingress acks only after
-// dispatch, so the history read gets most of that budget.
-const THREAD_HISTORY_DEADLINE_MS = 2500;
+// dispatch. Admission work and the history read share this budget, counted
+// from admission start, which leaves about a second for dispatch.
+const INGRESS_HISTORY_BUDGET_MS = 2000;
 
 const PLANNING_DEADLINE_MS = 2000;
 
@@ -297,6 +298,7 @@ async function admitThread({
 	signalType: SlackSignal;
 	timeoutRetry: boolean;
 }): Promise<void> {
+	const admittedAt = Date.now();
 	const id = channel.instanceId(thread);
 	const repo = repoForChannel(thread.channelId);
 
@@ -380,7 +382,10 @@ async function admitThread({
 			}
 
 			const attributes = await dispatchAttributes(
-				boundedSlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: THREAD_HISTORY_DEADLINE_MS }),
+				boundedSlackClient({
+					token: env.SLACK_BOT_TOKEN,
+					deadlineMs: Math.max(0, INGRESS_HISTORY_BUDGET_MS - (Date.now() - admittedAt)),
+				}),
 				thread,
 				eventId,
 				userId,
