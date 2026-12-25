@@ -1,5 +1,11 @@
-import { describe, expect, test, vi } from 'vitest';
-import { checkpointWorkingBranch, workingBranchName, type CheckpointExec } from './checkpoint.ts';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+	checkpointWorkingBranch,
+	workingBranchName,
+	PUSH_TIMEOUT_GRACE_MS,
+	PUSH_TIMEOUT_MS,
+	type CheckpointExec,
+} from './checkpoint.ts';
 import type { OperationContext, ProxyHandler } from './ops.ts';
 import type { ProxyOp } from './policy.ts';
 
@@ -246,5 +252,53 @@ describe('checkpointWorkingBranch', () => {
 				}),
 			}),
 		).rejects.toThrow('git push exited 1; failed to revoke push token');
+	});
+});
+
+describe('checkpointWorkingBranch push timeout', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	test('reports a push the sandbox killed at its timeout, and revokes the token', async () => {
+		const revoke = vi.fn<(token: string) => Promise<void>>(async () => {});
+		const timeouts: Array<number | undefined> = [];
+
+		const exec: CheckpointExec = async (command, { timeoutMs }) => {
+			timeouts.push(timeoutMs);
+
+			return command === 'git rev-parse HEAD'
+				? { stdout: 'abc123\n', stderr: '', exitCode: 0 }
+				: { stdout: '', stderr: '', exitCode: 124 };
+		};
+
+		await expect(checkpointWorkingBranch(checkpointArgs({ exec, revoke }))).rejects.toThrow(
+			'git push timed out after 300 s. The branch may or may not have been updated',
+		);
+		expect(timeouts).toEqual([undefined, PUSH_TIMEOUT_MS]);
+		expect(revoke).toHaveBeenCalledExactlyOnceWith('ghs_test');
+	});
+
+	test('stops waiting on a sandbox that never answers, and revokes the token', async () => {
+		vi.useFakeTimers();
+		const revoke = vi.fn<(token: string) => Promise<void>>(async () => {});
+
+		const exec: CheckpointExec = async (command) =>
+			command === 'git rev-parse HEAD'
+				? { stdout: 'abc123\n', stderr: '', exitCode: 0 }
+				: new Promise<never>(() => {});
+
+		const failure = checkpointWorkingBranch(checkpointArgs({ exec, revoke })).then(
+			() => 'resolved',
+			(error: Error) => error.message,
+		);
+
+		await vi.advanceTimersByTimeAsync(PUSH_TIMEOUT_MS);
+		expect(revoke).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(PUSH_TIMEOUT_GRACE_MS);
+		const message = await failure;
+
+		expect(message).toContain('git push timed out after 300 s');
+		expect(revoke).toHaveBeenCalledExactlyOnceWith('ghs_test');
 	});
 });

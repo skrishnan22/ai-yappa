@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import * as v from 'valibot';
 import { jsonValueSchema, type JsonValue } from '../json.ts';
 import type { OperationContext } from './ops.ts';
@@ -9,6 +9,7 @@ import {
 	findInstallationRepository,
 	listInstallationRepositories,
 	normalizeGithubAppPrivateKey,
+	GITHUB_REQUEST_TIMEOUT_MS,
 	type GitHubInstallationPermissions,
 	type GitHubPort,
 } from './github.ts';
@@ -462,5 +463,140 @@ describe('findInstallationRepository', () => {
 		await expect(withMint(mint, () => findInstallationRepository('acme/api', env))).rejects.toThrow(
 			/503/,
 		);
+	});
+});
+
+describe('GitHub request deadline', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	type Fault = 'hang' | 'hang-body' | 'drop' | number;
+
+	// Like real fetch, a hung request or body rejects when the signal aborts.
+	function stubGitHub(fault: (call: string) => Fault | undefined) {
+		const calls: string[] = [];
+
+		const hung = (signal: AbortSignal | null | undefined) =>
+			new Promise<never>((_, reject) => {
+				signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+			});
+
+		vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+			const call = `${init.method} ${new URL(url).pathname}`;
+			calls.push(call);
+			const injected = fault(call);
+
+			if (injected === 'hang') return hung(init.signal);
+
+			if (injected === 'drop') throw new TypeError('fetch failed');
+
+			if (injected === 'hang-body') return { status: 200, text: () => hung(init.signal) };
+
+			if (injected) await new Promise((resolve) => setTimeout(resolve, injected));
+
+			if (init.method === 'DELETE') return new Response(null, { status: 204 });
+
+			return Response.json(
+				{
+					token: 'ghs_x',
+					expires_at: '2099-01-01T00:00:00Z',
+					repositories: [{ full_name: 'acme/api' }],
+					full_name: 'acme/api',
+					default_branch: 'main',
+					html_url: 'https://github.com/acme/api',
+				},
+				{ status: 200 },
+			);
+		});
+
+		return calls;
+	}
+
+	async function settle<T>(pending: Promise<T>, ms = GITHUB_REQUEST_TIMEOUT_MS) {
+		const settled = pending.then(
+			(value) => ({ value, error: undefined }),
+			(error: Error) => ({ value: undefined, error: error.message }),
+		);
+
+		await vi.advanceTimersByTimeAsync(ms);
+
+		return settled;
+	}
+
+	const handlers = () => githubHandlers(createGitHubPort(testAppEnv));
+
+	const readRepo = () => handlers().readRepoMetadata({ context: context('acme/api'), params: {} });
+
+	test.each([100, 800, GITHUB_REQUEST_TIMEOUT_MS - 1])(
+		'succeeds when each call takes %i ms',
+		async (ms) => {
+			stubGitHub(() => ms);
+			const { value } = await settle(readRepo(), ms * 2);
+
+			expect(value).toMatchObject({ fullName: 'acme/api' });
+		},
+	);
+
+	test.each([
+		['the token mint', 'POST', 'hang'],
+		['a read', 'GET', 'hang'],
+		['a response body', 'GET', 'hang-body'],
+	] as const)('gives up on %s that hangs', async (_label, method, fault) => {
+		stubGitHub((call) => (call.startsWith(method) ? fault : undefined));
+		const { error } = await settle(readRepo());
+
+		expect(error).toMatch(new RegExp(`^GitHub ${method} /\\S+ timed out after 15 s$`));
+	});
+
+	test.each([
+		['createPullRequest', 'check whether the PR exists'],
+		['createBranch', 'check whether it exists'],
+	] as const)('sends a timed-out %s once and says what to check', async (op, hint) => {
+		const calls = stubGitHub((call) => (/\/(pulls|refs)$/.test(call) ? 'hang' : undefined));
+
+		const { error } = await settle(
+			handlers()[op]({
+				context: context('acme/api'),
+				params: { head: 'a', base: 'main', title: 't', body: 'b', name: 'a', fromSha: 'abc' },
+			}),
+		);
+
+		expect(error).toContain('timed out after 15 s');
+		expect(error).toContain(hint);
+		expect(calls.filter((call) => /\/(pulls|refs)$/.test(call))).toHaveLength(1);
+	});
+
+	test('passes a dropped connection through unchanged', async () => {
+		stubGitHub(() => 'drop');
+
+		expect((await settle(readRepo(), 0)).error).toBe('fetch failed');
+	});
+
+	test('gives up on a hung token revoke', async () => {
+		stubGitHub(() => 'hang');
+		const { error } = await settle(createGitHubPort(testAppEnv).revokeInstallationToken('ghs_x'));
+
+		expect(error).toBe('GitHub DELETE /installation/token timed out after 15 s');
+	});
+
+	test('still finds a repository when revoking the lookup token hangs', async () => {
+		stubGitHub((call) => (call.startsWith('DELETE') ? 'hang' : undefined));
+		const { value } = await settle(findInstallationRepository('acme/api', testAppEnv));
+
+		expect(value).toBe('acme/api');
+	});
+
+	test('revokes the listing token when a page hangs', async () => {
+		const calls = stubGitHub((call) => (call.startsWith('GET') ? 'hang' : undefined));
+		const { error } = await settle(listInstallationRepositories(testAppEnv));
+
+		expect(error).toContain('timed out after 15 s');
+		expect(calls.at(-1)).toBe('DELETE /installation/token');
 	});
 });

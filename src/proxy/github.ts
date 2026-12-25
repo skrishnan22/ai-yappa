@@ -39,6 +39,10 @@ const PUSH_PERMISSIONS = { contents: 'write' } as const;
 
 const TOKEN_CACHE_SKEW_MS = 5 * 60 * 1000;
 
+// GitHub itself terminates REST requests that take more than 10 s to process,
+// so 15 s leaves room for the network and the response body.
+export const GITHUB_REQUEST_TIMEOUT_MS = 15_000;
+
 export function githubHandlers(
 	port: GitHubPort,
 	now: () => number = Date.now,
@@ -400,14 +404,33 @@ async function githubFetch({
 
 	if (body !== undefined) headers.set('content-type', 'application/json');
 
-	const response = await fetch(`https://api.github.com${path}`, {
-		method,
-		headers,
-		body: body !== undefined ? JSON.stringify(body) : undefined,
-	});
+	// Not `AbortSignal.timeout`: its timer is invisible to fake timers in tests.
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(), GITHUB_REQUEST_TIMEOUT_MS);
+	let status: number;
+	let text: string;
 
-	if (response.status === 204) return { status: 204, json: null };
-	const text = await response.text();
+	try {
+		const response = await fetch(`https://api.github.com${path}`, {
+			method,
+			headers,
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+			signal: deadline.signal,
+		});
+
+		status = response.status;
+
+		if (status === 204) return { status, json: null };
+		// The signal also covers reading the body.
+		text = await response.text();
+	} catch (error) {
+		if (!deadline.signal.aborted) throw error;
+
+		throw new Error(timeoutMessage({ method, path }), { cause: error });
+	} finally {
+		clearTimeout(timer);
+	}
+
 	let json: JsonValue = null;
 
 	if (text.length > 0) {
@@ -419,7 +442,23 @@ async function githubFetch({
 		}
 	}
 
-	return { status: response.status, json };
+	return { status, json };
+}
+
+// A timed-out write may still have reached GitHub, so say what to check. Nothing
+// here retries.
+function timeoutMessage({ method, path }: { method: string; path: string }): string {
+	const timedOut = `GitHub ${method} ${path} timed out after ${GITHUB_REQUEST_TIMEOUT_MS / 1000} s`;
+
+	if (method === 'POST' && path.endsWith('/pulls')) {
+		return `${timedOut}. The pull request may have been created: check whether the PR exists before opening another.`;
+	}
+
+	if (method === 'POST' && path.endsWith('/git/refs')) {
+		return `${timedOut}. The branch may have been created: check whether it exists before creating it again.`;
+	}
+
+	return timedOut;
 }
 
 async function githubOk(response: { status: number; json: JsonValue }): Promise<JsonValue> {

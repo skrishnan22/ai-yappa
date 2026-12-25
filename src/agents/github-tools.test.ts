@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { JsonValue } from '../json.ts';
 import type { ProxyHandler } from '../proxy/ops.ts';
+import { PUSH_TIMEOUT_MS, type CheckpointExec } from '../proxy/checkpoint.ts';
 import type { ProxyOp } from '../proxy/policy.ts';
 import {
 	githubTools,
@@ -199,5 +200,52 @@ describe('liveOwner', () => {
 		expect(first.ctx.handlers).toBe(second.ctx.handlers);
 		expect(first.ctx.audit).toBe(audit);
 		expect(first.ctx.repo).toBe('skrishnan22/codevil');
+	});
+});
+
+describe('checkpoint_working_branch', () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+	});
+
+	test('gives the sandbox the push timeout so it can stop git', async () => {
+		vi.stubEnv('GITHUB_APP_ID', '1');
+		vi.stubEnv(
+			'GITHUB_APP_PRIVATE_KEY',
+			generateKeyPairSync('rsa', { modulusLength: 2048 })
+				.privateKey.export({ type: 'pkcs1', format: 'pem' })
+				.toString(),
+		);
+		vi.stubEnv('GITHUB_APP_INSTALLATION_ID', '2');
+		vi.stubGlobal('fetch', async (_url: string, init: RequestInit) =>
+			init.method === 'DELETE'
+				? new Response(null, { status: 204 })
+				: Response.json({
+						token: 'ghs_x',
+						expires_at: '2099-01-01T00:00:00Z',
+						ref: 'refs/heads/agent/c1',
+						object: { sha: 'abc' },
+					}),
+		);
+
+		const exec = vi.fn<CheckpointExec>(async () => ({ stdout: 'abc\n', stderr: '', exitCode: 0 }));
+
+		const checkpoint = githubTools({
+			conversationId: 'c1',
+			repo: 'skrishnan22/codevil',
+			audit: { append: () => {} },
+		}).find((tool) => tool.name === 'checkpoint_working_branch');
+
+		const input = { data: { expectedSha: 'abc' }, harness: { sandbox: { exec } } };
+
+		// SAFETY: the checkpoint tool reads only `data` and `harness.sandbox.exec`.
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+		await checkpoint?.run(input as never);
+
+		expect(exec).toHaveBeenLastCalledWith(expect.stringContaining('git push'), {
+			env: expect.any(Object),
+			timeoutMs: PUSH_TIMEOUT_MS,
+		});
 	});
 });
