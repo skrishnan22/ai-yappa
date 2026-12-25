@@ -1,6 +1,7 @@
 import { createProvider, type Provider, type ProviderStreams } from '@earendil-works/pi-ai';
 import { openAICodexResponsesApi } from '@earendil-works/pi-ai/api/openai-codex-responses.lazy';
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
+import { withStreamIdleTimeout } from './model-stream-idle-timeout.ts';
 
 export const OPENAI_CODEX_MODEL_ID = 'gpt-6.1-sol';
 
@@ -42,6 +43,6 @@ export function createOpenAICodexProvider(
 			},
 		},
 		models: catalog.getModels(),
-		api: withSseTransport(openAICodexResponsesApi()),
+		api: withStreamIdleTimeout(withSseTransport(openAICodexResponsesApi())),
 	});
 }
