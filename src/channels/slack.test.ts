@@ -3,7 +3,7 @@ import type { SlackViewSubmissionPayload } from '@flue/slack';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { decideModal } from '../planning/card-blocks.ts';
 import { createD1PlanningStore } from '../planning/d1-decision-log.ts';
-import type { PlanningStore } from '../planning/decision-log.ts';
+import type { DecisionLog, PlanningStore } from '../planning/decision-log.ts';
 import { openTestDatabase } from '../testing/d1.ts';
 import type { SlackRuntime } from './slack.ts';
 import { createSlackChannelForEnv } from './slack.ts';
@@ -672,6 +672,115 @@ describe('Slack ingress', () => {
 				});
 			},
 		);
+
+		// A remote D1: each read or write the Decide path makes costs `ms`.
+		function slowLog(log: DecisionLog, ms: number): DecisionLog {
+			const pause = () => new Promise((resolve) => setTimeout(resolve, ms));
+
+			return {
+				...log,
+				latest: async (cardId) => {
+					await pause();
+
+					return log.latest(cardId);
+				},
+				decide: async (decision) => {
+					await pause();
+
+					return log.decide(decision);
+				},
+				listCards: async (conversationId) => {
+					await pause();
+
+					return log.listCards(conversationId);
+				},
+			};
+		}
+
+		test('a decide submission redraws the card when Slack and D1 are slow', async () => {
+			const { runtime, dispatchRequests } = recordingRuntime();
+			const warn = vi.spyOn(console, 'warn');
+			const updatedCards: string[] = [];
+
+			// Slack at 800 ms per call; like real fetch, a request rejects when its signal aborts.
+			vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+				const method = new URL(String(input)).pathname.replace('/api/', '');
+
+				await new Promise<void>((resolve, reject) => {
+					const timer = setTimeout(resolve, 800);
+					init?.signal?.addEventListener(
+						'abort',
+						() => {
+							clearTimeout(timer);
+							reject(init.signal?.reason);
+						},
+						{ once: true },
+					);
+				});
+
+				if (method === 'chat.update') {
+					const text = await new Response(init?.body).text();
+					updatedCards.push(new URLSearchParams(text).get('ts') ?? '');
+				}
+
+				return Response.json({ ok: true, messages: [] });
+			});
+			const db = await openTestDatabase();
+			const planning = createD1PlanningStore(db);
+
+			const channel = createSlackChannelForEnv(env, codexAuth, runtime, {
+				...planning,
+				log: slowLog(planning.log, 400),
+			});
+
+			const conversationId = channel.instanceId({
+				teamId: WORKSPACE_TEAM,
+				channelId: CHANNEL_ID,
+				threadTs: THREAD_TS,
+			});
+
+			await planning.log.ask({
+				cardId: 'card-1',
+				messageTs: '1710000000.000010',
+				conversationId,
+				channelId: CHANNEL_ID,
+				threadTs: THREAD_TS,
+				question: 'Which database?',
+				recommendation: 'D1',
+				choices: [
+					{ id: 'pg', label: 'Postgres' },
+					{ id: 'd1', label: 'D1' },
+				],
+				createdAt: '2026-10-10T10:00:00.000Z',
+			});
+			const [card] = await planning.log.listCards(conversationId);
+
+			const view = {
+				...decideModal(card!),
+				state: {
+					values: {
+						choice: { choice: { selected_option: { value: 'd1' } } },
+						custom: { custom: { value: null } },
+						reasoning: { reasoning: { value: 'No server to run' } },
+					},
+				},
+			};
+
+			const response = await channel.route().fetch(
+				signedInteractionRequest({
+					type: 'view_submission',
+					team: { id: WORKSPACE_TEAM },
+					user: { id: FOLLOW_UP_USER, name: 'maya', team_id: WORKSPACE_TEAM },
+					api_app_id: 'AAPP',
+					view,
+				}),
+			);
+
+			expect(response.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(updatedCards).toContain('1710000000.000010');
+			expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
+		}, 15_000);
 	});
 });
 

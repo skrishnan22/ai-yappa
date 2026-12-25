@@ -88,11 +88,15 @@ async function dispatchAttributes(
 // from admission start, which leaves about a second for dispatch.
 const INGRESS_HISTORY_BUDGET_MS = 2000;
 
-const PLANNING_DEADLINE_MS = 2000;
+const PLANNING_HISTORY_DEADLINE_MS = 2000;
 
-// One deadline, started here, bounds every call the client makes, each page of
-// history included. No retries; rate limits fail instead of pausing dispatch.
-function boundedSlackClient({
+const INTERACTION_REQUEST_TIMEOUT_MS = 2000;
+
+// No retries; rate limits fail instead of pausing the caller.
+const FAIL_FAST = { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true };
+
+// For the history read only: one deadline, started here, bounds every page.
+function historySlackClient({
 	token,
 	deadlineMs,
 }: {
@@ -103,8 +107,17 @@ function boundedSlackClient({
 
 	return new WebClient(token, {
 		fetch: (url, init) => slackFetch(url, { ...init, signal }),
-		retryConfig: { retries: 0 },
-		rejectRateLimitedCalls: true,
+		...FAIL_FAST,
+	});
+}
+
+// Each call gets its own timeout, so a deferred card redraw never inherits a
+// budget already spent on D1 work or earlier calls.
+function interactionSlackClient(token: string): SlackBotClient {
+	return new WebClient(token, {
+		fetch: slackFetch,
+		timeout: INTERACTION_REQUEST_TIMEOUT_MS,
+		...FAIL_FAST,
 	});
 }
 
@@ -131,7 +144,7 @@ async function continuePlanning({
 		const modelRoute = await modelRouteForDispatch(codexAuth);
 
 		const attributes = await dispatchAttributes(
-			boundedSlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: PLANNING_DEADLINE_MS }),
+			historySlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: PLANNING_HISTORY_DEADLINE_MS }),
 			thread,
 			eventId,
 			userId,
@@ -178,10 +191,7 @@ export function createSlackChannelForEnv(
 			? ({ c, payload }) =>
 					handlePlanningInteraction(payload, {
 						store: planning,
-						slack: boundedSlackClient({
-							token: env.SLACK_BOT_TOKEN,
-							deadlineMs: PLANNING_DEADLINE_MS,
-						}),
+						slack: interactionSlackClient(env.SLACK_BOT_TOKEN),
 						workspaceTeamOf: (id) => channel.parseInstanceId(id).teamId,
 						continueConversation: (continuation) =>
 							continuePlanning({ channel, env, codexAuth, runtime, continuation }),
@@ -382,7 +392,7 @@ async function admitThread({
 			}
 
 			const attributes = await dispatchAttributes(
-				boundedSlackClient({
+				historySlackClient({
 					token: env.SLACK_BOT_TOKEN,
 					deadlineMs: Math.max(0, INGRESS_HISTORY_BUDGET_MS - (Date.now() - admittedAt)),
 				}),
