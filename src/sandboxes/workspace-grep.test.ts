@@ -13,9 +13,12 @@ type ExecResult = { stdout: string; stderr: string; exitCode: number };
 function recordingSandbox({
 	hasRipgrep,
 	respond = () => ({ stdout: './src/a.ts:1:needle\n', stderr: '', exitCode: 0 }),
+	ready = () => ({ stdout: '', stderr: '', exitCode: 0 }),
 }: {
 	hasRipgrep: boolean;
 	respond?: (command: string) => ExecResult;
+	/** Answers the warm-up `true`. */
+	ready?: () => ExecResult;
 }) {
 	const commands: string[] = [];
 
@@ -39,7 +42,7 @@ function recordingSandbox({
 				return { stdout: '', stderr: '', exitCode: hasRipgrep ? 0 : 127 };
 			}
 
-			if (command === 'true') return { stdout: '', stderr: '', exitCode: 0 };
+			if (command === 'true') return ready();
 
 			return respond(command);
 		},
@@ -65,9 +68,20 @@ async function searchCommand({
 describe('workspace grep command', () => {
 	test('ripgrep searches hidden files but not .git', async () => {
 		await expect(searchCommand({ hasRipgrep: true, params: { pattern: 'deploy' } })).resolves.toBe(
-			`rg --hidden --glob '!.git' --line-number --with-filename --color never -- 'deploy' '.'`,
+			`rg --hidden --line-number --with-filename --color never --glob '!.git' -- 'deploy' '.'`,
 		);
 	});
+
+	test.each(['*', '**', '.*'])(
+		'ripgrep keeps .git out after an include of %s, since a later glob wins',
+		async (include) => {
+			await expect(
+				searchCommand({ hasRipgrep: true, params: { pattern: 'needle', include } }),
+			).resolves.toBe(
+				`rg --hidden --line-number --with-filename --color never --glob '${include}' --glob '!.git' -- 'needle' '.'`,
+			);
+		},
+	);
 
 	test('ripgrep turns ignore files off under node_modules, so a package keeps its dist', async () => {
 		await expect(
@@ -80,7 +94,7 @@ describe('workspace grep command', () => {
 				},
 			}),
 		).resolves.toBe(
-			`rg --hidden --no-ignore --glob '!.git' --line-number --with-filename --color never --fixed-strings -- 'resolveGrepBackend' 'node_modules/@flue/runtime'`,
+			`rg --hidden --no-ignore --line-number --with-filename --color never --fixed-strings --glob '!.git' -- 'resolveGrepBackend' 'node_modules/@flue/runtime'`,
 		);
 	});
 
@@ -135,11 +149,31 @@ describe('workspace grep tool', () => {
 		).rejects.toThrow('backreferences are not supported');
 	});
 
+	test('a sandbox that fails the warm-up is not probed, and the next search tries again', async () => {
+		let readyExit = 124;
+
+		const { sandbox, commands } = recordingSandbox({
+			hasRipgrep: true,
+			ready: () => ({ stdout: 'timed out', stderr: '', exitCode: readyExit }),
+		});
+
+		await expect(
+			createWorkspaceGrepTool(sandbox).execute('call-1', { pattern: 'a' }),
+		).rejects.toThrow('exit 124');
+		expect(commands).toEqual(['true']);
+
+		readyExit = 0;
+		await createWorkspaceGrepTool(sandbox).execute('call-2', { pattern: 'a' });
+
+		expect(commands.at(-1)).toMatch(/^rg --hidden /);
+	});
+
 	test('probes for ripgrep once per sandbox across tool rebuilds', async () => {
 		const { sandbox, commands } = recordingSandbox({ hasRipgrep: true });
 
 		await createWorkspaceGrepTool(sandbox).execute('call-1', { pattern: 'a' });
-		await createWorkspaceGrepTool(sandbox).execute('call-2', { pattern: 'b' });
+		// Flue hands each turn's tools a shallow copy of the sandbox.
+		await createWorkspaceGrepTool({ ...sandbox }).execute('call-2', { pattern: 'b' });
 
 		expect(commands.filter((command) => command === 'rg --version')).toHaveLength(1);
 		expect(commands.filter((command) => command.startsWith('rg --hidden'))).toHaveLength(2);

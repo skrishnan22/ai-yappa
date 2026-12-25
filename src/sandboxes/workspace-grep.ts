@@ -8,9 +8,11 @@
  * `.gitignore`d paths. This wrapper keeps Flue's tool and adjusts the command:
  *
  * - ripgrep also searches hidden files (`.github/`, dotfiles), as `grep -r`
- *   did, but never `.git`. A path inside `node_modules` also turns ignore
- *   files off, because the repository's `.gitignore` (`dist/`, say) would
- *   otherwise hide most of a package.
+ *   did, but never `.git`: that glob comes last, because a later ripgrep glob
+ *   wins over an earlier one and an `include` of `*` would bring `.git` back.
+ *   An explicit path into `.git` is still searched. A path inside
+ *   `node_modules` also turns ignore files off, because the repository's
+ *   `.gitignore` (`dist/`, say) would otherwise hide most of a package.
  * - The grep fallback, left on sandboxes built before the image had ripgrep,
  *   skips `node_modules` and `.git` unless the path points into one.
  * - The sandbox is reached before Flue probes for ripgrep. The probe gives
@@ -48,7 +50,9 @@ export function workspaceSearchCommand(command: string): string {
 	if (command.startsWith(RG_COMMAND)) {
 		const ignore = inNodeModules ? ' --no-ignore' : '';
 
-		return `rg --hidden${ignore} --glob '!.git' ${command.slice('rg '.length)}`;
+		const flags = command.slice('rg '.length, match.index);
+
+		return `rg --hidden${ignore} ${flags} --glob '!.git'${command.slice(match.index)}`;
 	}
 
 	if (command.startsWith(GREP_COMMAND) && !inNodeModules && !IN_GIT_DIR.test(path)) {
@@ -80,10 +84,11 @@ function searchEnvFor(sandbox: Sandbox): SearchEnv {
 			async exec(command, options) {
 				const result = await sandbox.exec(workspaceSearchCommand(command), options);
 
-				// The Daytona driver returns no stderr: the command's output,
-				// error text included, arrives as stdout. Flue reports only
-				// stderr when a search fails, so a regex ripgrep cannot parse
-				// would otherwise fail with no reason.
+				// The Daytona driver always returns empty stderr and passes on
+				// Daytona's `result` as stdout; whether that includes the
+				// command's stderr is not verified. Flue reports only stderr
+				// when a search fails, so without this a regex ripgrep cannot
+				// parse fails with no reason whenever the text is in stdout.
 				if (result.exitCode > 1 && !result.stderr) {
 					return { ...result, stderr: result.stdout.slice(0, ERROR_DETAIL_CHARS) };
 				}
@@ -106,7 +111,16 @@ export function createWorkspaceGrepTool(sandbox: Sandbox): GrepTool {
 		...tool,
 		async execute(toolCallId, params, signal, onUpdate) {
 			if (!env.reached) {
-				await sandbox.exec('true', { signal });
+				const { exitCode, stdout, stderr } = await sandbox.exec('true', { signal });
+
+				// The Daytona driver resolves a timeout as exit 124 rather than
+				// throwing. Probing an unready sandbox could cache `grep`.
+				if (exitCode !== 0) {
+					throw new Error(
+						`[slack-agent] sandbox not ready for grep (exit ${exitCode}): ${stderr || stdout}`,
+					);
+				}
+
 				env.reached = true;
 			}
 
