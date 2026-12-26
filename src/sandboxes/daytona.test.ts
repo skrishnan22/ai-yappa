@@ -38,6 +38,7 @@ function createFakeSandbox(
 	const files = overrides?.files ?? new Map<string, Buffer>();
 	const dirs = new Set<string>(['/workspace']);
 	let state: SandboxState | undefined = overrides?.state ?? 'started';
+	let autoStopInterval = overrides?.autoStopInterval ?? 15;
 
 	const sandbox: DaytonaSandboxLike = {
 		id: overrides?.id ?? 'sb-1',
@@ -47,6 +48,12 @@ function createFakeSandbox(
 		},
 		set state(value: SandboxState | undefined) {
 			state = value;
+		},
+		get autoStopInterval() {
+			return autoStopInterval;
+		},
+		set autoStopInterval(value: number | undefined) {
+			autoStopInterval = value ?? 15;
 		},
 		async refreshData() {
 			if (overrides?.refreshData) {
@@ -72,6 +79,15 @@ function createFakeSandbox(
 			}
 
 			state = 'started';
+		},
+		async setAutostopInterval(interval: number) {
+			if (overrides?.setAutostopInterval) {
+				await overrides.setAutostopInterval(interval);
+
+				return;
+			}
+
+			autoStopInterval = interval;
 		},
 		fs: overrides?.fs ?? {
 			async downloadFile(remotePath: string) {
@@ -287,6 +303,165 @@ describe('daytona factory', () => {
 		expect(refreshData).toHaveBeenCalledTimes(probes);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	test('restarts a sandbox that auto-stopped during an idle gap before the next call', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		let serverStopped = false;
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push('refresh');
+
+			if (serverStopped) sandbox.state = 'stopped';
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverStopped = false;
+			sandbox.state = 'started';
+		};
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			if (sandbox.state !== 'started') {
+				throw new Error('sandbox is not started');
+			}
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+
+		// Active calls within the idle threshold do not probe refreshData.
+		const initial = await flueSandbox.readFile('a.txt');
+		expect(initial).toBe('contents:/workspace/a.txt');
+		expect(events).toEqual(['read:/workspace/a.txt']);
+
+		// After >2 minutes without Daytona calls, the container auto-stopped on the server.
+		serverStopped = true;
+		await vi.advanceTimersByTimeAsync(3 * 60_000);
+
+		// Concurrent tool calls serialize into one restart and both succeed.
+		const [first, second] = await Promise.all([
+			flueSandbox.readFile('b.txt'),
+			flueSandbox.readFile('c.txt'),
+		]);
+
+		expect(first).toBe('contents:/workspace/b.txt');
+		expect(second).toBe('contents:/workspace/c.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh',
+			'start',
+			'read:/workspace/b.txt',
+			'read:/workspace/c.txt',
+		]);
+	});
+
+	test('waits for a stopping sandbox to finish stopping and then restarts it', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		let serverState: SandboxState = 'started';
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push(`refresh:${serverState}`);
+			sandbox.state = serverState;
+		};
+
+		sandbox.waitUntilStopped = async () => {
+			events.push('waitUntilStopped');
+			serverState = 'stopped';
+			sandbox.state = 'stopped';
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverState = 'started';
+			sandbox.state = 'started';
+		};
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+		await flueSandbox.readFile('a.txt');
+
+		serverState = 'stopping';
+		await vi.advanceTimersByTimeAsync(3 * 60_000);
+
+		const result = await flueSandbox.readFile('b.txt');
+		expect(result).toBe('contents:/workspace/b.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh:stopping',
+			'waitUntilStopped',
+			'refresh:stopped',
+			'start',
+			'read:/workspace/b.txt',
+		]);
+	});
+
+	test('keeps probing if a call fails right after an idle check saw started', async () => {
+		vi.useFakeTimers();
+
+		let serverState: SandboxState = 'started';
+		const events: string[] = [];
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push(`refresh:${serverState}`);
+			sandbox.state = serverState;
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverState = 'started';
+			sandbox.state = 'started';
+		};
+
+		let failOnce = true;
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			if (failOnce && path === '/workspace/b.txt') {
+				failOnce = false;
+				// Simulate Daytona auto-stopping right after refreshData saw started.
+				serverState = 'stopped';
+				throw new Error('sandbox is not started');
+			}
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+		await flueSandbox.readFile('a.txt');
+
+		// Idle check sees started, then the call fails as the container stops.
+		await vi.advanceTimersByTimeAsync(2 * 60_000 + 59_000);
+		await expect(flueSandbox.readFile('b.txt')).rejects.toThrow('sandbox is not started');
+
+		// A retry 5s later must re-probe and restart instead of assuming the sandbox is active.
+		await vi.advanceTimersByTimeAsync(5_000);
+		const recovered = await flueSandbox.readFile('b.txt');
+		expect(recovered).toBe('contents:/workspace/b.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh:started',
+			'read:/workspace/b.txt',
+			'refresh:stopped',
+			'start',
+			'read:/workspace/b.txt',
+		]);
+	});
 });
 
 describe('container lease', () => {
@@ -357,6 +532,7 @@ describe('container lease', () => {
 
 		const expectedName = requestedNames[0];
 		expect(expectedName).toMatch(/^slack-agent-[0-9a-f]{32}$/);
+		expect(CONTAINER_AUTO_STOP_MINUTES).toBe(3);
 		expect(snapshots).toEqual([
 			expect.objectContaining({
 				name: CONTAINER_SNAPSHOT_NAME,
@@ -504,8 +680,46 @@ describe('container lease', () => {
 		const sandbox = await createContainerSandbox(client, { conversationId: 'conv-1' });
 
 		expect(sandbox).toBe(existing);
+		expect(existing.autoStopInterval).toBe(CONTAINER_AUTO_STOP_MINUTES);
 		expect(created).toEqual([]);
 		expect(requestedNames).toEqual([expect.stringMatching(/^slack-agent-[0-9a-f]{32}$/)]);
+	});
+
+	test('does not rewrite auto-stop when the reused sandbox already matches policy', async () => {
+		const existing = createFakeSandbox({
+			id: 'container-existing',
+			autoStopInterval: CONTAINER_AUTO_STOP_MINUTES,
+		});
+
+		existing.setAutostopInterval = async () => {
+			throw new Error('auto-stop interval should already match');
+		};
+
+		const client = {
+			async create() {
+				throw new Error('should not create a replacement');
+			},
+			async get() {
+				return existing;
+			},
+			async *list() {},
+			snapshot: {
+				async get() {
+					throw new Error('should not inspect a snapshot');
+				},
+				async activate() {
+					throw new Error('should not activate a snapshot');
+				},
+				async create() {
+					throw new Error('should not create a snapshot');
+				},
+			},
+		};
+
+		const sandbox = await createContainerSandbox(client, { conversationId: 'conv-1' });
+
+		expect(sandbox).toBe(existing);
+		expect(existing.autoStopInterval).toBe(CONTAINER_AUTO_STOP_MINUTES);
 	});
 
 	test.each(['stopped', 'archived'] as const)(
@@ -531,6 +745,7 @@ describe('container lease', () => {
 
 			expect(sandbox).toBe(existing);
 			expect(events).toEqual(['start']);
+			expect(existing.autoStopInterval).toBe(CONTAINER_AUTO_STOP_MINUTES);
 		},
 	);
 

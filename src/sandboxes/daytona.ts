@@ -23,7 +23,9 @@ import type { FileStat, Sandbox, SandboxDriver, SandboxFactory } from '@flue/run
 
 export const CONTAINER_SNAPSHOT_NAME = 'slack-agent-container-v2';
 
-export const CONTAINER_AUTO_STOP_MINUTES = 15;
+export const CONTAINER_AUTO_STOP_MINUTES = 3;
+
+const IDLE_RECHECK_MS = (CONTAINER_AUTO_STOP_MINUTES - 1) * 60_000;
 
 export const CONTAINER_AUTO_ARCHIVE_MINUTES = 7 * 24 * 60;
 
@@ -61,10 +63,14 @@ export type DaytonaSandboxLike = {
 	id: string;
 	sandboxClass?: SandboxClass;
 	state?: SandboxState;
+	autoStopInterval?: number;
 	refreshData(): Promise<void>;
 	stop(timeout?: number, force?: boolean): Promise<void>;
 	start(timeout?: number): Promise<void>;
+	waitUntilStarted?(timeout?: number): Promise<void>;
+	waitUntilStopped?(timeout?: number): Promise<void>;
 	delete?(timeout?: number, wait?: boolean): Promise<void>;
+	setAutostopInterval?(interval: number): Promise<void>;
 	fs: {
 		downloadFile(remotePath: string): Promise<Buffer>;
 		uploadFile(file: Buffer, remotePath: string): Promise<void>;
@@ -206,20 +212,61 @@ function raceSandboxDeath<T>(
 }
 
 class DaytonaSandboxDriver implements SandboxDriver {
+	private lastActivityAt = Date.now();
+	private restarting: Promise<void> | undefined;
+
 	constructor(private sandbox: DaytonaSandboxLike) {}
 
-	private guarded<T>(operation: string, call: Promise<T>, signal?: AbortSignal): Promise<T> {
-		return raceSandboxDeath(this.sandbox, operation, call, signal);
+	private async ensureRunning(): Promise<void> {
+		const idle = Date.now() - this.lastActivityAt >= IDLE_RECHECK_MS;
+
+		const needsStart =
+			this.sandbox.state === SandboxState.STOPPED ||
+			this.sandbox.state === SandboxState.STOPPING ||
+			this.sandbox.state === SandboxState.ARCHIVED ||
+			this.sandbox.state === SandboxState.STARTING;
+
+		if (!idle && !needsStart) return;
+
+		if (!this.restarting) {
+			this.restarting = (async () => {
+				try {
+					const { started } = await startConversationSandbox(this.sandbox);
+
+					// Only bump lastActivityAt when the container actually transitioned
+					// to started; a control-plane refreshData() on an already-started
+					// container does not reset Daytona's idle timer.
+					if (started) this.lastActivityAt = Date.now();
+				} finally {
+					this.restarting = undefined;
+				}
+			})();
+		}
+
+		await this.restarting;
+	}
+
+	private async guarded<T>(
+		operation: string,
+		call: () => Promise<T>,
+		signal?: AbortSignal,
+	): Promise<T> {
+		await this.ensureRunning();
+		signal?.throwIfAborted();
+		const result = await raceSandboxDeath(this.sandbox, operation, call(), signal);
+		this.lastActivityAt = Date.now();
+
+		return result;
 	}
 
 	async readFile(path: string): Promise<string> {
-		const bytes = await this.guarded('readFile', this.sandbox.fs.downloadFile(path));
+		const bytes = await this.guarded('readFile', () => this.sandbox.fs.downloadFile(path));
 
 		return bytes.toString('utf8');
 	}
 
 	async readFileBuffer(path: string): Promise<Uint8Array> {
-		const bytes = await this.guarded('readFile', this.sandbox.fs.downloadFile(path));
+		const bytes = await this.guarded('readFile', () => this.sandbox.fs.downloadFile(path));
 
 		return new Uint8Array(bytes);
 	}
@@ -228,11 +275,11 @@ class DaytonaSandboxDriver implements SandboxDriver {
 		const file =
 			content instanceof Uint8Array ? Buffer.from(content) : Buffer.from(content, 'utf8');
 
-		await this.guarded('writeFile', this.sandbox.fs.uploadFile(file, path));
+		await this.guarded('writeFile', () => this.sandbox.fs.uploadFile(file, path));
 	}
 
 	async stat(path: string): Promise<FileStat> {
-		const details = await this.guarded('stat', this.sandbox.fs.getFileDetails(path));
+		const details = await this.guarded('stat', () => this.sandbox.fs.getFileDetails(path));
 
 		return {
 			isFile: !details.isDir,
@@ -243,14 +290,14 @@ class DaytonaSandboxDriver implements SandboxDriver {
 	}
 
 	async readdir(path: string): Promise<string[]> {
-		const entries = await this.guarded('readdir', this.sandbox.fs.listFiles(path));
+		const entries = await this.guarded('readdir', () => this.sandbox.fs.listFiles(path));
 
 		return entries.map((entry) => entry.name);
 	}
 
 	async exists(path: string): Promise<boolean> {
 		try {
-			await this.guarded('exists', this.sandbox.fs.getFileDetails(path));
+			await this.guarded('exists', () => this.sandbox.fs.getFileDetails(path));
 
 			return true;
 		} catch (error) {
@@ -275,12 +322,12 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			return;
 		}
 
-		await this.guarded('mkdir', this.sandbox.fs.createFolder(path, '755'));
+		await this.guarded('mkdir', () => this.sandbox.fs.createFolder(path, '755'));
 	}
 
 	async rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void> {
 		try {
-			await this.guarded('rm', this.sandbox.fs.deleteFile(path, options?.recursive === true));
+			await this.guarded('rm', () => this.sandbox.fs.deleteFile(path, options?.recursive === true));
 		} catch (error) {
 			if (error instanceof SandboxDiedError) throw error;
 
@@ -317,7 +364,8 @@ class DaytonaSandboxDriver implements SandboxDriver {
 		try {
 			const response = await this.guarded(
 				operation,
-				this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
+				() =>
+					this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
 				options?.signal,
 			);
 
@@ -485,11 +533,33 @@ function rethrowSandboxCapacityError(cause: unknown): never {
 	throw cause;
 }
 
-async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<DaytonaSandboxLike> {
+async function applyContainerIdlePolicy(sandbox: DaytonaSandboxLike): Promise<void> {
+	if (sandbox.autoStopInterval === CONTAINER_AUTO_STOP_MINUTES) return;
+	await sandbox.setAutostopInterval?.(CONTAINER_AUTO_STOP_MINUTES);
+}
+
+async function startConversationSandbox(
+	sandbox: DaytonaSandboxLike,
+): Promise<{ sandbox: DaytonaSandboxLike; started: boolean }> {
 	await sandbox.refreshData();
 	assertContainer(sandbox);
 
-	if (sandbox.state === SandboxState.STARTED) return sandbox;
+	let started = false;
+
+	if (sandbox.state === SandboxState.STARTING && sandbox.waitUntilStarted) {
+		await sandbox.waitUntilStarted(180);
+		await sandbox.refreshData();
+		started = true;
+	} else if (sandbox.state === SandboxState.STOPPING && sandbox.waitUntilStopped) {
+		await sandbox.waitUntilStopped(60);
+		await sandbox.refreshData();
+	}
+
+	if (sandbox.state === SandboxState.STARTED) {
+		await applyContainerIdlePolicy(sandbox);
+
+		return { sandbox, started };
+	}
 
 	if (sandbox.state === SandboxState.STOPPED || sandbox.state === SandboxState.ARCHIVED) {
 		try {
@@ -498,7 +568,9 @@ async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<Da
 			rethrowSandboxCapacityError(error);
 		}
 
-		return sandbox;
+		await applyContainerIdlePolicy(sandbox);
+
+		return { sandbox, started: true };
 	}
 
 	throw new Error(
@@ -513,7 +585,7 @@ export async function createContainerSandbox(
 	const name = await sandboxNameForConversation(args.conversationId);
 	const existing = await findConversationSandbox(client, { ...args, name });
 
-	if (existing) return startConversationSandbox(existing);
+	if (existing) return (await startConversationSandbox(existing)).sandbox;
 
 	await ensureContainerSnapshot(client);
 
