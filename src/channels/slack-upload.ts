@@ -3,7 +3,7 @@
  * `files.getUploadURLExternal`, POST the bytes, then one
  * `files.completeUploadExternal` that shares every uploaded image as a thread
  * reply, in the order given. An image that fails to upload is left out and
- * named in `failed`; if none uploads, the call throws.
+ * listed in `failed`; if none uploads, the call throws.
  */
 import type { SlackBotClient } from './slack-reply.ts';
 
@@ -16,7 +16,8 @@ export type ThreadImage = {
 
 export type UploadedImages = {
 	fileIds: string[];
-	failed: { title: string; reason: string }[];
+	/** `position` is 1-based in `images`; titles can repeat. */
+	failed: { position: number; title: string; reason: string }[];
 };
 
 /**
@@ -83,7 +84,11 @@ async function uploadAll({
 	client: Pick<SlackBotClient, 'files'>;
 	images: readonly ThreadImage[];
 }) {
-	const results: ({ id: string; title: string } | { title: string; error: unknown })[] = [];
+	const results: (
+		| { id: string; title: string }
+		| { position: number; title: string; error: unknown }
+	)[] = [];
+
 	// Every lane pulls from this one iterator, so each image is uploaded once.
 	const queue = images.entries();
 
@@ -92,7 +97,7 @@ async function uploadAll({
 			try {
 				results[index] = { id: await uploadBytes({ client, image }), title: image.title };
 			} catch (error) {
-				results[index] = { title: image.title, error };
+				results[index] = { position: index + 1, title: image.title, error };
 			}
 		}
 	}
@@ -103,7 +108,8 @@ async function uploadAll({
 
 	return {
 		files: results.flatMap((result) => ('id' in result ? [result] : [])),
-		failed: errors.map(({ title, error }) => ({
+		failed: errors.map(({ position, title, error }) => ({
+			position,
 			title,
 			reason: error instanceof Error ? error.message : String(error),
 		})),

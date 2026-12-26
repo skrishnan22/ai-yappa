@@ -369,7 +369,11 @@ describe('reply images', () => {
 		});
 	});
 
-	test('reports the image that failed while posting the rest', async () => {
+	test.each([
+		['a distinct title', 'Chart'],
+		// Two screenshots of one URL share a title, so only the position tells them apart.
+		['the same title as a posted one', artifact.title],
+	])('names the failed image by position when it has %s', async (_case, title) => {
 		let uploads = 0;
 		stubSlackApi(async (call): Promise<Record<string, JsonValue>> => {
 			if (call.method !== 'files.getUploadURLExternal') {
@@ -382,8 +386,7 @@ describe('reply images', () => {
 				? { ok: false, error: 'invalid_arguments' }
 				: { ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F1' };
 		});
-		// Distinct titles, so the report must name the image that failed, not the one posted.
-		const chart = { ...artifact, artifactId: 'art_00000000000000000002', title: 'Chart' };
+		const chart = { ...artifact, artifactId: 'art_00000000000000000002', title };
 
 		const findEither = async (artifactId: string) =>
 			artifactId === chart.artifactId ? chart : findArtifact(artifactId);
@@ -406,8 +409,8 @@ describe('reply images', () => {
 				images: {
 					posted: true,
 					fileIds: ['F1'],
-					error: expect.stringMatching(
-						/1 of 2 images.*"Chart" \(.*invalid_arguments.*Do not post the message again/,
+					error: expect.stringContaining(
+						`1 of 2 images. Not posted: image 2 ("${title}") (An API error occurred: invalid_arguments). Do not post the message again.`,
 					),
 				},
 			},

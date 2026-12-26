@@ -217,7 +217,9 @@ test('one failed image is named and the others are still posted', async () => {
 
 	await expect(result).resolves.toEqual({
 		fileIds: ['1', '3'],
-		failed: [{ title: 'Image 2', reason: 'Slack rejected the image upload (HTTP 500).' }],
+		failed: [
+			{ position: 2, title: 'Image 2', reason: 'Slack rejected the image upload (HTTP 500).' },
+		],
 	});
 	expect(files.completeUploadExternal).toHaveBeenCalledOnce();
 });
