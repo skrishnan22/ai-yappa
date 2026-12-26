@@ -77,11 +77,23 @@ function extractArtifactId(context: TranscriptContext): string {
 
 test('mention -> finish-guard recovery -> run card settlement -> unmentioned follow-up with thread context', async () => {
 	harness = await createSlackE2eHarness();
+	let firstPrompt = '';
 	let followUpPrompt = '';
+
+	// Seed a human thread message that was never dispatched to Coworker so we prove
+	// Slack's conversations.replies history actually reaches the model.
+	const seeded = harness.slack.seedThreadMessage({
+		user: 'U_CHARLIE',
+		text: 'Pre-existing decision: keep webhook timeout under 2s.',
+	});
 
 	harness.model.setResponses([
 		// First turn: model forgets to call reply_in_slack_thread; finish guard must send it back.
-		fauxAssistantMessage('I forgot to post this to Slack.'),
+		(context) => {
+			firstPrompt = promptText(context);
+
+			return fauxAssistantMessage('I forgot to post this to Slack.');
+		},
 		(context) => {
 			expect(promptText(context)).toContain('reply_in_slack_thread');
 
@@ -102,11 +114,13 @@ test('mention -> finish-guard recovery -> run card settlement -> unmentioned fol
 	]);
 
 	const first = await harness.mention({
+		threadTs: seeded.threadTs,
 		text: `<@${E2E_BOT_USER_ID}> summarize this thread`,
 	});
 
 	expect(first.status).toBe(200);
 	expect(harness.dispatches).toHaveLength(1);
+	expect(firstPrompt).toContain('Pre-existing decision: keep webhook timeout under 2s.');
 
 	const threadAfterFirst = harness.slack.messagesInThread(first.threadTs);
 	expect(threadAfterFirst.some((message) => message.text === 'First answer in thread.')).toBe(true);
@@ -126,7 +140,7 @@ test('mention -> finish-guard recovery -> run card settlement -> unmentioned fol
 
 	expect(followUp.status).toBe(200);
 	expect(harness.dispatches).toHaveLength(2);
-	expect(followUpPrompt).toContain('First answer in thread.');
+	expect(followUpPrompt).toContain('Pre-existing decision: keep webhook timeout under 2s.');
 	expect(followUpPrompt).toContain('Can you expand on point 1?');
 
 	const threadAfterSecond = harness.slack.messagesInThread(first.threadTs);
@@ -374,7 +388,7 @@ test('visual renders upload multiple PNGs to the Slack thread in order', async (
 });
 
 test('$model: refuses unavailable ChatGPT at ingress and latches chosen model across follow-ups', async () => {
-	harness = await createSlackE2eHarness({ chatgptConnected: false });
+	harness = await createSlackE2eHarness();
 	const seenBodies: string[] = [];
 
 	// 1. Unavailable ChatGPT model is refused at Slack ingress without creating a Coworker.
