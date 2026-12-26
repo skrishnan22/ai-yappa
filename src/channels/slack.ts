@@ -65,8 +65,9 @@ async function conversationExistsInThread(runtime: SlackRuntime, id: string): Pr
 }
 
 // Thread history is context for the agent, not a dispatch requirement.
+// Without a client (no budget left) there is no history read at all.
 async function dispatchAttributes(
-	slack: SlackBotClient,
+	slack: SlackBotClient | undefined,
 	thread: SlackThreadRef,
 	eventId: string,
 	userId: string | undefined,
@@ -74,23 +75,52 @@ async function dispatchAttributes(
 ): Promise<SignalAttributes & { modelRoute: ModelRoute }> {
 	let threadContext: string | undefined;
 
-	try {
-		threadContext = await loadThreadContext(slack, thread);
-	} catch {
-		// Dispatch without it.
+	if (slack) {
+		try {
+			threadContext = await loadThreadContext(slack, thread);
+		} catch {
+			// Dispatch without it.
+		}
 	}
 
 	return { ...buildSignalAttributes(eventId, userId, threadContext), modelRoute };
 }
 
-// A shared deadline bounds every page of history; rate limits must not pause dispatch.
-function planningSlackClient(token: string): SlackBotClient {
-	const signal = AbortSignal.timeout(2000);
+// Slack redelivers an event not acked within 3 s, and ingress acks only after
+// dispatch. Admission work and the history read share this budget, counted
+// from admission start, which leaves about a second for dispatch.
+const INGRESS_HISTORY_BUDGET_MS = 2000;
+
+const PLANNING_HISTORY_DEADLINE_MS = 2000;
+
+const INTERACTION_REQUEST_TIMEOUT_MS = 2000;
+
+// No retries; rate limits fail instead of pausing the caller.
+const FAIL_FAST = { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true };
+
+// For the history read only: one deadline, started here, bounds every page.
+function historySlackClient({
+	token,
+	deadlineMs,
+}: {
+	token: string;
+	deadlineMs: number;
+}): SlackBotClient {
+	const signal = AbortSignal.timeout(deadlineMs);
 
 	return new WebClient(token, {
 		fetch: (url, init) => slackFetch(url, { ...init, signal }),
-		retryConfig: { retries: 0 },
-		rejectRateLimitedCalls: true,
+		...FAIL_FAST,
+	});
+}
+
+// Each call gets its own timeout, so a deferred card redraw never inherits a
+// budget already spent on D1 work or earlier calls.
+function interactionSlackClient(token: string): SlackBotClient {
+	return new WebClient(token, {
+		fetch: slackFetch,
+		timeout: INTERACTION_REQUEST_TIMEOUT_MS,
+		...FAIL_FAST,
 	});
 }
 
@@ -117,7 +147,7 @@ async function continuePlanning({
 		const modelRoute = await modelRouteForDispatch(codexAuth);
 
 		const attributes = await dispatchAttributes(
-			planningSlackClient(env.SLACK_BOT_TOKEN),
+			historySlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: PLANNING_HISTORY_DEADLINE_MS }),
 			thread,
 			eventId,
 			userId,
@@ -164,7 +194,7 @@ export function createSlackChannelForEnv(
 			? ({ c, payload }) =>
 					handlePlanningInteraction(payload, {
 						store: planning,
-						slack: planningSlackClient(env.SLACK_BOT_TOKEN),
+						slack: interactionSlackClient(env.SLACK_BOT_TOKEN),
 						workspaceTeamOf: (id) => channel.parseInstanceId(id).teamId,
 						continueConversation: (continuation) =>
 							continuePlanning({ channel, env, codexAuth, runtime, continuation }),
@@ -281,6 +311,7 @@ async function admitThread({
 	signalType: SlackSignal;
 	timeoutRetry: boolean;
 }): Promise<void> {
+	const admittedAt = Date.now();
 	const id = channel.instanceId(thread);
 	const repo = repoForChannel(thread.channelId);
 
@@ -363,8 +394,13 @@ async function admitThread({
 				return;
 			}
 
+			// AbortSignal.timeout(0) fires only on a later turn, after page 1 has gone out.
+			const historyMs = INGRESS_HISTORY_BUDGET_MS - (Date.now() - admittedAt);
+
 			const attributes = await dispatchAttributes(
-				getSlackClient(env.SLACK_BOT_TOKEN),
+				historyMs > 0
+					? historySlackClient({ token: env.SLACK_BOT_TOKEN, deadlineMs: historyMs })
+					: undefined,
 				thread,
 				eventId,
 				userId,

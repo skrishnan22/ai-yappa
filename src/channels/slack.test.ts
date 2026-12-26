@@ -3,11 +3,12 @@ import type { SlackViewSubmissionPayload } from '@flue/slack';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { decideModal } from '../planning/card-blocks.ts';
 import { createD1PlanningStore } from '../planning/d1-decision-log.ts';
-import type { PlanningStore } from '../planning/decision-log.ts';
+import type { DecisionLog, PlanningStore } from '../planning/decision-log.ts';
 import { openTestDatabase } from '../testing/d1.ts';
 import type { SlackRuntime } from './slack.ts';
 import { createSlackChannelForEnv } from './slack.ts';
 import { __resetSlackClientForTests } from './slack-reply.ts';
+import { THREAD_CONTEXT_TRUNCATED_NOTE } from './thread-context.ts';
 import { stringParam, stubSlackApi } from './testing/slack-api-stub.ts';
 import type { CodexAuthControl } from '../integrations/codex-auth/codex-auth.ts';
 
@@ -158,7 +159,72 @@ function recordingRuntime(exists = true) {
 	return { runtime, dispatchRequests };
 }
 
+// Fake only setTimeout and the clock; setImmediate stays real, so real I/O
+// (the signature check, D1) still runs. Drivers advance simulated time only
+// while no real I/O is pending, so results do not depend on machine speed.
+function useSimulatedTime(): void {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+	// Fake timers do not reach AbortSignal.timeout; route it through setTimeout.
+	vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+		const controller = new AbortController();
+		setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+
+		return controller.signal;
+	});
+}
+
+// One real event-loop turn; simulated time does not move.
+function realTurn(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+// Like workerd's fetch: a request rejects when its signal aborts, at once if it already has.
+function rejectOnAbort<T>(init: RequestInit | undefined): Promise<T> {
+	const signal = init?.signal;
+
+	if (signal?.aborted) return Promise.reject(signal.reason);
+
+	return new Promise<T>((_resolve, reject) => {
+		signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+	});
+}
+
+// Resolves after `ms` of simulated time, or rejects when the request's signal aborts.
+function slackLatency(ms: number, init: RequestInit | undefined): Promise<void> {
+	const signal = init?.signal;
+
+	if (signal?.aborted) return Promise.reject(signal.reason);
+
+	return new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(resolve, ms);
+
+		signal?.addEventListener(
+			'abort',
+			() => {
+				clearTimeout(timer);
+				reject(signal.reason);
+			},
+			{ once: true },
+		);
+	});
+}
+
+// Hono's fetch may return a Response or a Promise of one.
+function settledFlag(response: Response | Promise<Response>): () => boolean {
+	let settled = false;
+
+	const settle = () => {
+		settled = true;
+	};
+
+	Promise.resolve(response).then(settle, settle);
+
+	return () => settled;
+}
+
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	__resetSlackClientForTests();
 });
@@ -202,6 +268,198 @@ describe('Slack ingress', () => {
 		});
 		expect(dispatchRequests[1]?.message).toMatchObject({
 			attributes: { eventId: 'Ev-follow-up', userId: FOLLOW_UP_USER },
+		});
+	});
+
+	describe('thread history deadline', () => {
+		// Slack redelivers an event it has not seen acked by then.
+		const SLACK_ACK_WINDOW_MS = 3000;
+
+		type Timing = { admittedAt?: number; dispatchedAt?: number };
+
+		// Records, in simulated time, when admission starts and when dispatch lands.
+		function timedRuntime({ admissionMs = 0 }: { admissionMs?: number } = {}) {
+			const { runtime, dispatchRequests } = recordingRuntime();
+			const timing: Timing = {};
+
+			const timed: SlackRuntime = {
+				getAgentInstance: async (...args) => {
+					timing.admittedAt ??= Date.now();
+
+					if (admissionMs) await new Promise((resolve) => setTimeout(resolve, admissionMs));
+
+					return runtime.getAgentInstance(...args);
+				},
+				dispatch: async (...args) => {
+					timing.dispatchedAt = Date.now();
+
+					return runtime.dispatch(...args);
+				},
+			};
+
+			return { runtime: timed, dispatchRequests, timing };
+		}
+
+		// Simulated time stands still through the real signature check; from
+		// admission on, only fake timers gate progress.
+		async function mentionAndWait({
+			runtime,
+			timing,
+		}: {
+			runtime: SlackRuntime;
+			timing: Timing;
+		}): Promise<{ status: number; elapsedMs: number }> {
+			const channel = createSlackChannelForEnv(env, codexAuth, runtime);
+
+			const response = channel.route().fetch(
+				signedEventRequest(
+					eventPayload({
+						eventId: 'Ev-history-deadline',
+						type: 'app_mention',
+						user: THREAD_STARTER,
+						text: '<@UBOT> start',
+						ts: THREAD_TS,
+					}),
+				),
+			);
+
+			const settled = settledFlag(response);
+
+			while (timing.admittedAt === undefined && !settled()) await realTurn();
+
+			// 10 s of simulated time is far past any deadline.
+			for (let step = 0; step < 200 && timing.dispatchedAt === undefined; step++) {
+				await vi.advanceTimersByTimeAsync(50);
+			}
+
+			const { admittedAt, dispatchedAt } = timing;
+
+			if (admittedAt === undefined || dispatchedAt === undefined) {
+				throw new Error('No dispatch within 10 s of simulated time');
+			}
+
+			return { status: (await response).status, elapsedMs: dispatchedAt - admittedAt };
+		}
+
+		test('dispatches without context when Slack never answers', async () => {
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime();
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				return rejectOnAbort<Response>(init);
+			});
+
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+			expect(historyCalls).toBe(1);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
+		});
+
+		test('dispatches the pages that arrived when the deadline cuts a page mid-body', async () => {
+			useSimulatedTime();
+			let unhandled = 0;
+
+			const onUnhandled = () => {
+				unhandled++;
+			};
+
+			process.on('unhandledRejection', onUnhandled);
+			const { runtime, dispatchRequests, timing } = timedRuntime();
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				if (historyCalls === 1) {
+					return Promise.resolve(
+						Response.json({
+							ok: true,
+							messages: [
+								{ user: THREAD_STARTER, text: 'please fix the login' },
+								{ user: FOLLOW_UP_USER, text: 'it 500s' },
+							],
+							response_metadata: { next_cursor: 'page-2' },
+						}),
+					);
+				}
+
+				// Headers arrive; the body stalls until the deadline errors it.
+				const signal = init?.signal;
+
+				const body = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode('{"ok":true,"messages":['));
+
+						if (signal?.aborted) controller.error(signal.reason);
+						signal?.addEventListener('abort', () => controller.error(signal.reason), {
+							once: true,
+						});
+					},
+				});
+
+				return Promise.resolve(
+					new Response(body, { headers: { 'content-type': 'application/json' } }),
+				);
+			});
+
+			try {
+				const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+				// Unhandled rejections are reported on later real turns.
+				for (let turn = 0; turn < 10; turn++) await realTurn();
+
+				expect(status).toBe(200);
+				expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+				expect(historyCalls).toBe(2);
+				expect(unhandled).toBe(0);
+				expect(dispatchRequests[0]?.message).toMatchObject({
+					attributes: {
+						threadContext: `<@${THREAD_STARTER}>: please fix the login\n<@${FOLLOW_UP_USER}>: it 500s\n${THREAD_CONTEXT_TRUNCATED_NOTE}`,
+					},
+				});
+			} finally {
+				process.off('unhandledRejection', onUnhandled);
+			}
+		});
+
+		test('skips the history read once admission has spent the budget', async () => {
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime({ admissionMs: 2500 });
+			let historyCalls = 0;
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) => {
+				historyCalls++;
+
+				return rejectOnAbort<Response>(init);
+			});
+
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBe(2500);
+			expect(historyCalls).toBe(0);
+			expect(dispatchRequests[0]?.message).not.toHaveProperty('attributes.threadContext');
+		});
+
+		test('counts slow admission work against the budget', async () => {
+			useSimulatedTime();
+			const { runtime, dispatchRequests, timing } = timedRuntime({ admissionMs: 1500 });
+
+			vi.stubGlobal('fetch', (_input: string | URL, init?: RequestInit) =>
+				rejectOnAbort<Response>(init),
+			);
+
+			const { status, elapsedMs } = await mentionAndWait({ runtime, timing });
+
+			expect(status).toBe(200);
+			expect(elapsedMs).toBeLessThan(SLACK_ACK_WINDOW_MS);
+			expect(dispatchRequests).toHaveLength(1);
 		});
 	});
 
@@ -510,6 +768,174 @@ describe('Slack ingress', () => {
 				});
 			},
 		);
+
+		// A remote D1: each read or write the Decide path makes first waits `ms` of
+		// simulated time. `started` turns true on the first call; `pending` counts
+		// real D1 calls in flight, so the driver can hold simulated time still.
+		function slowLog(log: DecisionLog, ms: number) {
+			let started = false;
+			let pending = 0;
+
+			async function slow<T>(call: () => Promise<T>): Promise<T> {
+				started = true;
+				await new Promise((resolve) => setTimeout(resolve, ms));
+				pending++;
+
+				try {
+					return await call();
+				} finally {
+					pending--;
+				}
+			}
+
+			return {
+				log: {
+					...log,
+					latest: (cardId) => slow(() => log.latest(cardId)),
+					decide: (decision) => slow(() => log.decide(decision)),
+					listCards: (conversationId) => slow(() => log.listCards(conversationId)),
+				} satisfies DecisionLog,
+				started: () => started,
+				pending: () => pending,
+			};
+		}
+
+		// Submits a decision on a fresh card, with D1 at `d1Ms` per query and Slack
+		// served by `slack`, and drives simulated time until the interaction settles.
+		async function decideOnSlowServices({
+			slack,
+			d1Ms,
+		}: {
+			slack: (input: string | URL, init?: RequestInit) => Promise<Response>;
+			d1Ms: number;
+		}) {
+			const { runtime, dispatchRequests } = recordingRuntime();
+			const warn = vi.spyOn(console, 'warn');
+			vi.stubGlobal('fetch', slack);
+			const db = await openTestDatabase();
+			const planning = createD1PlanningStore(db);
+			const slow = slowLog(planning.log, d1Ms);
+
+			const channel = createSlackChannelForEnv(env, codexAuth, runtime, {
+				...planning,
+				log: slow.log,
+			});
+
+			const conversationId = channel.instanceId({
+				teamId: WORKSPACE_TEAM,
+				channelId: CHANNEL_ID,
+				threadTs: THREAD_TS,
+			});
+
+			await planning.log.ask({
+				cardId: 'card-1',
+				messageTs: '1710000000.000010',
+				conversationId,
+				channelId: CHANNEL_ID,
+				threadTs: THREAD_TS,
+				question: 'Which database?',
+				recommendation: 'D1',
+				choices: [
+					{ id: 'pg', label: 'Postgres' },
+					{ id: 'd1', label: 'D1' },
+				],
+				createdAt: '2026-10-10T10:00:00.000Z',
+			});
+			const [card] = await planning.log.listCards(conversationId);
+
+			const view = {
+				...decideModal(card!),
+				state: {
+					values: {
+						choice: { choice: { selected_option: { value: 'd1' } } },
+						custom: { custom: { value: null } },
+						reasoning: { reasoning: { value: 'No server to run' } },
+					},
+				},
+			};
+
+			useSimulatedTime();
+
+			const pending = channel.route().fetch(
+				signedInteractionRequest({
+					type: 'view_submission',
+					team: { id: WORKSPACE_TEAM },
+					user: { id: FOLLOW_UP_USER, name: 'maya', team_id: WORKSPACE_TEAM },
+					api_app_id: 'AAPP',
+					view,
+				}),
+			);
+
+			const settled = settledFlag(pending);
+
+			// Simulated time stands still through the real signature check.
+			while (!slow.started() && !settled()) await realTurn();
+
+			// 20 s of simulated time; it stands still while a real D1 call is in flight.
+			for (let step = 0; step < 400 && !settled(); step++) {
+				while (slow.pending() > 0) await realTurn();
+				await vi.advanceTimersByTimeAsync(50);
+			}
+
+			if (!settled()) throw new Error('Interaction did not settle within 20 s of simulated time');
+
+			return { response: await pending, dispatchRequests, warn };
+		}
+
+		test('a decide submission redraws the card when Slack and D1 are slow', async () => {
+			const updatedCards: string[] = [];
+
+			// 500 ms per query: latest, decide and listCards put the redraw's update
+			// past a deadline shared from the start of the interaction.
+			const { response, dispatchRequests, warn } = await decideOnSlowServices({
+				d1Ms: 500,
+				// Slack at 800 ms of simulated time per call.
+				slack: async (input, init) => {
+					const method = new URL(String(input)).pathname.replace('/api/', '');
+
+					await slackLatency(800, init);
+
+					if (method === 'chat.update') {
+						const text = await new Response(init?.body).text();
+						updatedCards.push(new URLSearchParams(text).get('ts') ?? '');
+					}
+
+					return Response.json({ ok: true, messages: [] });
+				},
+			});
+
+			expect(response.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(updatedCards).toContain('1710000000.000010');
+			expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
+		});
+
+		test('a hung card redraw aborts after its own 2 s timeout', async () => {
+			let updateStartedAt: number | undefined;
+			let updateAbortedAt: number | undefined;
+
+			const { response, dispatchRequests, warn } = await decideOnSlowServices({
+				d1Ms: 0,
+				slack: async (input, init) => {
+					if (!String(input).endsWith('/chat.update'))
+						return Response.json({ ok: true, messages: [] });
+
+					updateStartedAt = Date.now();
+
+					try {
+						return await rejectOnAbort<Response>(init);
+					} finally {
+						updateAbortedAt = Date.now();
+					}
+				},
+			});
+
+			expect(response.status).toBe(200);
+			expect(dispatchRequests).toHaveLength(1);
+			expect(updateStartedAt).toBeDefined();
+			expect(updateAbortedAt! - updateStartedAt!).toBe(2000);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('redraw failed'));
+		});
 	});
 });
 
