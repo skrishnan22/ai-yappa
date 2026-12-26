@@ -54,7 +54,12 @@
 		"eslint/no-underscore-dangle": [
 			"warn",
 			{
-				"allow": ["_exhaustive", "__resetSlackClientForTests", "__resetRunCardForTests"]
+				"allow": [
+					"_exhaustive",
+					"__resetSlackClientForTests",
+					"__resetRunCardForTests",
+					"__resetWorkspaceTeamForTests"
+				]
 			}
 		],
 		"unicorn/require-post-message-target-origin": "off",
