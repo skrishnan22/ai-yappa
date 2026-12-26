@@ -8,6 +8,8 @@
 import {
 	DaytonaNotFoundError,
 	DaytonaProcessExecutionTimeoutError,
+	DaytonaRateLimitError,
+	DaytonaValidationError,
 	Image,
 	SandboxClass,
 	SandboxState,
@@ -16,7 +18,7 @@ import {
 	type CreateSnapshotParams,
 	type ListSandboxesQuery,
 } from '@daytona/sdk';
-import { sandboxFromDriver, SandboxDiedError } from '@flue/runtime';
+import { FlueError, sandboxFromDriver, SandboxDiedError } from '@flue/runtime';
 import type { FileStat, Sandbox, SandboxDriver, SandboxFactory } from '@flue/runtime';
 
 export const CONTAINER_SNAPSHOT_NAME = 'slack-agent-container-v2';
@@ -442,6 +444,47 @@ async function findConversationSandbox(
 	return matches[0];
 }
 
+const CAPACITY_LIMIT_PATTERN = /limit exceeded|quota exceeded|concurrency limit/i;
+
+/**
+ * Caller-safe FlueError for Daytona quota and rate-limit rejections so Flue's
+ * settlement serializer surfaces the actionable reason on the Slack run card
+ * instead of masking it as an internal error.
+ */
+export class SandboxCapacityError extends FlueError {
+	constructor(message: string, cause: unknown) {
+		super({
+			type: 'sandbox_capacity_exceeded',
+			message,
+			details: '',
+			dev: cause instanceof Error ? cause.message : String(cause),
+			cause,
+		});
+		this.name = 'SandboxCapacityError';
+	}
+}
+
+function rethrowSandboxCapacityError(cause: unknown): never {
+	if (cause instanceof DaytonaRateLimitError) {
+		throw new SandboxCapacityError('Daytona rate limit reached — retry in a moment.', cause);
+	}
+
+	if (cause instanceof DaytonaValidationError && CAPACITY_LIMIT_PATTERN.test(cause.message)) {
+		const detail = cause.message
+			.split('\n')
+			.map((line) => line.trim())
+			.find(Boolean);
+
+		const summary = detail
+			? `Daytona sandbox capacity reached (${detail}) — wait for idle sandboxes to stop or raise the Daytona tier limit.`
+			: 'Daytona sandbox capacity reached — wait for idle sandboxes to stop or raise the Daytona tier limit.';
+
+		throw new SandboxCapacityError(summary, cause);
+	}
+
+	throw cause;
+}
+
 async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<DaytonaSandboxLike> {
 	await sandbox.refreshData();
 	assertContainer(sandbox);
@@ -449,7 +492,11 @@ async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<Da
 	if (sandbox.state === SandboxState.STARTED) return sandbox;
 
 	if (sandbox.state === SandboxState.STOPPED || sandbox.state === SandboxState.ARCHIVED) {
-		await sandbox.start(180);
+		try {
+			await sandbox.start(180);
+		} catch (error) {
+			rethrowSandboxCapacityError(error);
+		}
 
 		return sandbox;
 	}
@@ -470,20 +517,26 @@ export async function createContainerSandbox(
 
 	await ensureContainerSnapshot(client);
 
-	const sandbox = await client.create(
-		{
-			name,
-			snapshot: CONTAINER_SNAPSHOT_NAME,
-			language: 'typescript',
-			autoStopInterval: CONTAINER_AUTO_STOP_MINUTES,
-			autoPauseInterval: 0,
-			autoArchiveInterval: CONTAINER_AUTO_ARCHIVE_MINUTES,
-			autoDeleteInterval: -1,
-			ephemeral: false,
-			labels: { flueConversationId: args.conversationId },
-		},
-		{ timeout: 180 },
-	);
+	let sandbox: DaytonaSandboxLike;
+
+	try {
+		sandbox = await client.create(
+			{
+				name,
+				snapshot: CONTAINER_SNAPSHOT_NAME,
+				language: 'typescript',
+				autoStopInterval: CONTAINER_AUTO_STOP_MINUTES,
+				autoPauseInterval: 0,
+				autoArchiveInterval: CONTAINER_AUTO_ARCHIVE_MINUTES,
+				autoDeleteInterval: -1,
+				ephemeral: false,
+				labels: { flueConversationId: args.conversationId },
+			},
+			{ timeout: 180 },
+		);
+	} catch (error) {
+		rethrowSandboxCapacityError(error);
+	}
 
 	try {
 		assertContainer(sandbox);
