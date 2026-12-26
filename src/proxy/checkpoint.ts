@@ -21,9 +21,19 @@ export type GitEnv = {
 	GIT_TERMINAL_PROMPT: string;
 };
 
+// A first push of a large branch can take minutes; past this it is stuck.
+export const PUSH_TIMEOUT_MS = 5 * 60 * 1000;
+
+// The sandbox enforces PUSH_TIMEOUT_MS and reports it. This extra margin passes
+// before we stop waiting on a sandbox call that never answers at all.
+export const PUSH_TIMEOUT_GRACE_MS = 30 * 1000;
+
+// What the sandbox returns for a command it killed at its timeout.
+const TIMEOUT_EXIT_CODE = 124;
+
 export type CheckpointExec = (
 	command: string,
-	options: { env: ExecEnv },
+	options: { env: ExecEnv; timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 
 export function workingBranchName(conversationId: string): string {
@@ -79,12 +89,15 @@ export async function checkpointWorkingBranch(args: {
 		const remoteUrl = `https://github.com/${repo}.git`;
 		const refspec = `HEAD:refs/heads/${branch}`;
 
-		const pushed = await args.exec(
-			`git push --no-verify ${shellQuote(remoteUrl)} ${shellQuote(refspec)}`,
-			{
-				env: gitPushEnv(push.token),
-			},
-		);
+		const pushed = await execPush({
+			exec: args.exec,
+			command: `git push --no-verify ${shellQuote(remoteUrl)} ${shellQuote(refspec)}`,
+			env: gitPushEnv(push.token),
+		});
+
+		if (pushed.exitCode === TIMEOUT_EXIT_CODE) {
+			throw new Error(PUSH_TIMED_OUT);
+		}
 
 		if (pushed.exitCode !== 0) {
 			throw new Error(`git push exited ${pushed.exitCode}`);
@@ -139,6 +152,38 @@ export async function checkpointWorkingBranch(args: {
 	}
 
 	return result;
+}
+
+const PUSH_TIMED_OUT = `git push timed out after ${PUSH_TIMEOUT_MS / 1000} s. The branch may or may not have been updated; checkpointing the same commit again is safe.`;
+
+async function execPush({
+	exec,
+	command,
+	env,
+}: {
+	exec: CheckpointExec;
+	command: string;
+	env: GitEnv;
+}): ReturnType<CheckpointExec> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	// Tells the sandbox adapter to stop watching a call we no longer wait on.
+	const abandoned = new AbortController();
+
+	const silent = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			// Reject first, so this error wins over the abort.
+			reject(new Error(PUSH_TIMED_OUT));
+			abandoned.abort();
+		}, PUSH_TIMEOUT_MS + PUSH_TIMEOUT_GRACE_MS);
+	});
+
+	try {
+		const pushed = exec(command, { env, timeoutMs: PUSH_TIMEOUT_MS, signal: abandoned.signal });
+
+		return await Promise.race([pushed, silent]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 function shellQuote(value: string): string {

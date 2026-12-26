@@ -130,23 +130,32 @@ function containerImage(): Image {
  * There is deliberately no deadline: a started sandbox, however long the call
  * has been running, counts as alive.
  *
- * Liveness only: this never races the caller's abort signal.
+ * Liveness only: this never races the caller's abort signal. An abort just stops
+ * the polling, since Flue has already rejected the caller by then.
  */
 function raceSandboxDeath<T>(
 	sandbox: DaytonaSandboxLike,
 	operation: string,
 	call: Promise<T>,
+	signal?: AbortSignal,
 ): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		let settled = false;
+		let polling = true;
 		let pollTimer: ReturnType<typeof setTimeout> | undefined;
 		let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+
+		const stopPolling = (): void => {
+			polling = false;
+			clearTimeout(pollTimer);
+			clearTimeout(silenceTimer);
+		};
 
 		const settle = (complete: () => void): void => {
 			if (settled) return;
 			settled = true;
-			clearTimeout(pollTimer);
-			clearTimeout(silenceTimer);
+			stopPolling();
+			signal?.removeEventListener('abort', stopPolling);
 			complete();
 		};
 
@@ -156,7 +165,7 @@ function raceSandboxDeath<T>(
 			}, PROBE_SILENCE_MS);
 			sandbox.refreshData().then(
 				() => {
-					if (settled) return null;
+					if (settled || !polling) return null;
 					clearTimeout(silenceTimer);
 
 					if (sandbox.state !== undefined && DEAD_STATES.has(sandbox.state)) {
@@ -168,7 +177,7 @@ function raceSandboxDeath<T>(
 					return null;
 				},
 				(cause) => {
-					if (settled) return null;
+					if (settled || !polling) return null;
 					clearTimeout(silenceTimer);
 
 					if (cause instanceof DaytonaNotFoundError) {
@@ -185,6 +194,7 @@ function raceSandboxDeath<T>(
 		};
 
 		pollTimer = setTimeout(probe, SANDBOX_LIVENESS_POLL_MS);
+		signal?.addEventListener('abort', stopPolling, { once: true });
 
 		call.then(
 			(value) => settle(() => resolve(value)),
@@ -196,8 +206,8 @@ function raceSandboxDeath<T>(
 class DaytonaSandboxDriver implements SandboxDriver {
 	constructor(private sandbox: DaytonaSandboxLike) {}
 
-	private guarded<T>(operation: string, call: Promise<T>): Promise<T> {
-		return raceSandboxDeath(this.sandbox, operation, call);
+	private guarded<T>(operation: string, call: Promise<T>, signal?: AbortSignal): Promise<T> {
+		return raceSandboxDeath(this.sandbox, operation, call, signal);
 	}
 
 	async readFile(path: string): Promise<string> {
@@ -296,6 +306,7 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			cwd?: string;
 			env?: Record<string, string>;
 			timeoutMs?: number;
+			signal?: AbortSignal;
 		},
 	): Promise<{ stdout: string; stderr: string; exitCode: number }> {
 		const timeoutSeconds =
@@ -305,6 +316,7 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			const response = await this.guarded(
 				operation,
 				this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
+				options?.signal,
 			);
 
 			return { stdout: response.result, stderr: '', exitCode: response.exitCode };
