@@ -1,3 +1,7 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { sandboxFromDriver, type SandboxDriver } from '@flue/runtime';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { coworkerSandbox } from './coworker-sandbox.ts';
@@ -66,19 +70,19 @@ async function searchCommand({
 }
 
 describe('workspace grep command', () => {
-	test('ripgrep searches hidden files but not .git', async () => {
+	test('ripgrep searches hidden files but not .git or node_modules', async () => {
 		await expect(searchCommand({ hasRipgrep: true, params: { pattern: 'deploy' } })).resolves.toBe(
-			`rg --hidden --line-number --with-filename --color never --glob '!.git' -- 'deploy' '.'`,
+			`rg --hidden --line-number --with-filename --color never --glob '!.git' --glob '!node_modules' -- 'deploy' '.'`,
 		);
 	});
 
 	test.each(['*', '**', '.*'])(
-		'ripgrep keeps .git out after an include of %s, since a later glob wins',
+		'ripgrep keeps .git and node_modules out after an include of %s, since a later glob wins',
 		async (include) => {
 			await expect(
 				searchCommand({ hasRipgrep: true, params: { pattern: 'needle', include } }),
 			).resolves.toBe(
-				`rg --hidden --line-number --with-filename --color never --glob '${include}' --glob '!.git' -- 'needle' '.'`,
+				`rg --hidden --line-number --with-filename --color never --glob '${include}' --glob '!.git' --glob '!node_modules' -- 'needle' '.'`,
 			);
 		},
 	);
@@ -95,6 +99,17 @@ describe('workspace grep command', () => {
 			}),
 		).resolves.toBe(
 			`rg --hidden --no-ignore --line-number --with-filename --color never --fixed-strings --glob '!.git' -- 'resolveGrepBackend' 'node_modules/@flue/runtime'`,
+		);
+	});
+
+	test('an include that names node_modules searches it from the root', async () => {
+		await expect(
+			searchCommand({
+				hasRipgrep: true,
+				params: { pattern: 'needle', include: 'node_modules/@flue/**' },
+			}),
+		).resolves.toBe(
+			`rg --hidden --no-ignore --line-number --with-filename --color never --glob 'node_modules/@flue/**' --glob '!.git' -- 'needle' '.'`,
 		);
 	});
 
@@ -205,5 +220,94 @@ describe('workspace grep tool', () => {
 
 		await expect(search).resolves.toMatchObject({ details: { matchCount: 1 } });
 		expect(commands.at(-1)).toMatch(/^rg --hidden /);
+	});
+});
+
+const hasLocalRipgrep = spawnSync('rg', ['--version']).status === 0;
+
+/** A sandbox over a real directory whose shell is the local `sh`. */
+function localSandbox(cwd: string) {
+	const unused = async (): Promise<never> => {
+		throw new Error('unused');
+	};
+
+	const driver: SandboxDriver = {
+		readFile: unused,
+		readFileBuffer: unused,
+		writeFile: unused,
+		stat: unused,
+		readdir: unused,
+		exists: unused,
+		mkdir: unused,
+		rm: unused,
+		async exec(command) {
+			const result = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8' });
+
+			return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status ?? 2 };
+		},
+	};
+
+	return sandboxFromDriver(driver, cwd);
+}
+
+describe.skipIf(!hasLocalRipgrep)('workspace grep over a real repository with ripgrep', () => {
+	function repository(): string {
+		const root = mkdtempSync(join(tmpdir(), 'workspace-grep-'));
+
+		const files = {
+			'.gitignore': 'node_modules/\ndist/\n',
+			'src/app.ts': 'needle\n',
+			'.github/workflows/deploy.yml': 'needle\n',
+			'node_modules/pkg/dist/index.js': 'needle\n',
+			'packages/app/node_modules/dep/index.ts': 'needle\n',
+		} satisfies Record<string, string>;
+
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(root, path)), { recursive: true });
+			writeFileSync(join(root, path), content);
+		}
+
+		execFileSync('git', ['init', '-q'], { cwd: root });
+
+		return root;
+	}
+
+	async function matchedFiles(params: { pattern: string; path?: string; include?: string }) {
+		const root = repository();
+
+		try {
+			const result = await createWorkspaceGrepTool(localSandbox(root)).execute('call-1', params);
+			const [content] = result.content;
+			const text = content?.type === 'text' ? content.text : '';
+
+			return text
+				.split('\n')
+				.filter((line) => line.includes(':'))
+				.map((line) => (line.split(':')[0] ?? '').replace(/^\.\//, ''))
+				.toSorted((left, right) => left.localeCompare(right));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+
+	test.each([undefined, '*', '**'])(
+		'a repository-wide search with include %s skips node_modules and .git',
+		async (include) => {
+			await expect(
+				matchedFiles(include ? { pattern: 'needle', include } : { pattern: 'needle' }),
+			).resolves.toEqual(['.github/workflows/deploy.yml', 'src/app.ts']);
+		},
+	);
+
+	test('a search inside node_modules finds the package build output', async () => {
+		await expect(matchedFiles({ pattern: 'needle', path: 'node_modules/pkg' })).resolves.toEqual([
+			'node_modules/pkg/dist/index.js',
+		]);
+	});
+
+	test('an include that names node_modules finds it from the root', async () => {
+		await expect(
+			matchedFiles({ pattern: 'needle', include: 'node_modules/pkg/**' }),
+		).resolves.toEqual(['node_modules/pkg/dist/index.js']);
 	});
 });

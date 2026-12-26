@@ -8,10 +8,12 @@
  * `.gitignore`d paths. This wrapper keeps Flue's tool and adjusts the command:
  *
  * - ripgrep also searches hidden files (`.github/`, dotfiles), as `grep -r`
- *   did, but never `.git`: that glob comes last, because a later ripgrep glob
- *   wins over an earlier one and an `include` of `*` would bring `.git` back.
- *   An explicit path into `.git` is still searched. A path inside
- *   `node_modules` also turns ignore files off, because the repository's
+ *   did, but never `.git` or `node_modules`. Those globs come last: a
+ *   positive `include` such as `*` overrides ignore files, and a later
+ *   ripgrep glob wins over an earlier one. An explicit path into `.git` is
+ *   still searched.
+ * - A path inside `node_modules`, or an `include` that names it, searches
+ *   `node_modules` with ignore files off, because the repository's
  *   `.gitignore` (`dist/`, say) would otherwise hide most of a package.
  * - The grep fallback, left on sandboxes built before the image had ripgrep,
  *   skips `node_modules` and `.git` unless the path points into one.
@@ -48,11 +50,15 @@ export function workspaceSearchCommand(command: string): string {
 	const inNodeModules = IN_NODE_MODULES.test(path);
 
 	if (command.startsWith(RG_COMMAND)) {
-		const ignore = inNodeModules ? ' --no-ignore' : '';
-
+		// Only Flue's fixed flags and the `include` glob come before ` -- `.
 		const flags = command.slice('rg '.length, match.index);
+		const targetsNodeModules = inNodeModules || flags.includes('node_modules');
 
-		return `rg --hidden${ignore} ${flags} --glob '!.git'${command.slice(match.index)}`;
+		const tail = targetsNodeModules ? ` --glob '!.git'` : ` --glob '!.git' --glob '!node_modules'`;
+
+		const ignore = targetsNodeModules ? ' --no-ignore' : '';
+
+		return `rg --hidden${ignore} ${flags}${tail}${command.slice(match.index)}`;
 	}
 
 	if (command.startsWith(GREP_COMMAND) && !inNodeModules && !IN_GIT_DIR.test(path)) {
