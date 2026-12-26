@@ -27,6 +27,7 @@ import {
 import { replyInThread } from '../channels/slack-reply.ts';
 import { gitAuthorFromEnv, loadAgentEnv } from '../env.ts';
 import { INTEGRATION_CATALOG, resolveIntegrationCatalog } from '../integrations/mcp-catalog.ts';
+import { mcpSetupFetch } from '../integrations/mcp-setup-fetch.ts';
 import { planningStore } from '../planning/planning-store.ts';
 import { createPlanningStartup } from '../planning/planning-startup.ts';
 import { findInstallationRepository, listInstallationRepositories } from '../proxy/github.ts';
@@ -250,10 +251,13 @@ export function Coworker(props: { id: string }) {
 				? { auth: connection.authorization.value }
 				: { headers: { Authorization: `Basic ${connection.authorization.value}` } };
 
+		// A hung server costs a few seconds of setup, then the turn runs
+		// without its tools; tool calls keep the SDK's own limits.
 		useMcpConnection({
 			name: connection.name,
 			url: connection.url,
 			...credentials,
+			fetch: mcpSetupFetch({ server: connection.name }),
 			tools: connection.tools,
 			optional: connection.optional,
 		});
