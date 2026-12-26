@@ -38,7 +38,7 @@ export function installCommandForLockfile(lockfileName: string): string | undefi
 			return 'corepack yarn install --immutable';
 		case 'bun.lock':
 			throw new Error(
-				'[slack-agent] bun.lock is not supported on slack-agent-container-v2 (bun is not on the image)',
+				'[slack-agent] bun.lock is not supported on slack-agent-container-v3 (bun is not on the image)',
 			);
 		default:
 			return undefined;

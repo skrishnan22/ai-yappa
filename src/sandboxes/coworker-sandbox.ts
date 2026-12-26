@@ -18,7 +18,6 @@ import {
 	createBashTool,
 	createEditTool,
 	createGlobTool,
-	createGrepTool,
 	createReadTool,
 	createWriteTool,
 	sandboxFromDriver,
@@ -28,6 +27,7 @@ import {
 	type SandboxFactory,
 	type SandboxToolFactory,
 } from '@flue/runtime';
+import { createWorkspaceGrepTool } from './workspace-grep.ts';
 
 type ModelTool = ReturnType<SandboxToolFactory>[number];
 
@@ -75,7 +75,7 @@ export function coworkerSandbox({
 						createWriteTool(sandbox),
 						createEditTool(sandbox),
 						createBashTool(sandbox),
-						createGrepTool(sandbox),
+						createWorkspaceGrepTool(sandbox),
 						createGlobTool(sandbox),
 					]
 				: [];

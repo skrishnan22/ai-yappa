@@ -19,7 +19,11 @@ import {
 import { sandboxFromDriver, SandboxDiedError } from '@flue/runtime';
 import type { FileStat, Sandbox, SandboxDriver, SandboxFactory } from '@flue/runtime';
 
-export const CONTAINER_SNAPSHOT_NAME = 'slack-agent-container-v2';
+/**
+ * Bump the name whenever `CONTAINER_IMAGE_COMMANDS` changes. A snapshot is
+ * built once per name, and existing sandboxes keep the image they started on.
+ */
+export const CONTAINER_SNAPSHOT_NAME = 'slack-agent-container-v3';
 
 export const CONTAINER_AUTO_STOP_MINUTES = 15;
 
@@ -28,7 +32,7 @@ export const CONTAINER_AUTO_ARCHIVE_MINUTES = 7 * 24 * 60;
 export const CONTAINER_RESOURCES = { cpu: 2, memory: 4, disk: 3 };
 
 export const CONTAINER_IMAGE_COMMANDS = [
-	'RUN apt-get update && apt-get install -y git build-essential python3 && rm -rf /var/lib/apt/lists/*',
+	'RUN apt-get update && apt-get install -y git build-essential python3 ripgrep && rm -rf /var/lib/apt/lists/*',
 	'RUN corepack enable',
 	'RUN mkdir -p /workspace',
 	'WORKDIR /workspace',
