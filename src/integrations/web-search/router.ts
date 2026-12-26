@@ -4,6 +4,7 @@ import {
 	ProviderUnavailableError,
 	type FetchInput,
 	type ProviderId,
+	type RequestOptions,
 	type SearchInput,
 	type WebSearchProvider,
 } from './types.ts';
@@ -34,28 +35,33 @@ export function resolveWebSearchProviders(env: WebSearchEnv): WebSearchProvider[
 
 /**
  * Search/fetch providers in the supplied order, cooling unavailable providers.
- * Terminal failures throw so Flue records a model-visible tool error.
+ * A missed deadline counts as unavailable, so a hung provider fails over.
+ * Terminal failures and caller aborts throw so Flue records a model-visible tool error.
  */
-export function createWebSearchRouter(args: {
+export function createWebSearchRouter({
+	providers,
+	now = Date.now,
+	cooldown = sharedCooldown,
+}: {
 	providers: readonly WebSearchProvider[];
 	now?: () => number;
 	/** Tests inject an isolated map. */
 	cooldown?: Map<ProviderId, number>;
 }) {
-	const now = args.now ?? Date.now;
-	const cooldown = args.cooldown ?? sharedCooldown;
-
 	async function withProviderFallback<T>(
 		operation: 'search' | 'fetch',
+		signal: AbortSignal | undefined,
 		execute: (provider: WebSearchProvider) => Promise<T>,
 	): Promise<T> {
-		if (args.providers.length === 0) {
+		if (providers.length === 0) {
 			throw new Error('No web search providers configured (set EXA_API_KEY or PARALLEL_API_KEY)');
 		}
 
 		const failures: string[] = [];
 
-		for (const provider of args.providers) {
+		for (const provider of providers) {
+			if (signal?.aborted) throw new Error(`web_${operation} cancelled`, { cause: signal.reason });
+
 			const unavailableUntil = cooldown.get(provider.id);
 
 			if (unavailableUntil && unavailableUntil > now()) {
@@ -70,8 +76,14 @@ export function createWebSearchRouter(args: {
 
 				return result;
 			} catch (error) {
+				if (signal?.aborted) throw new Error(`web_${operation} cancelled`, { cause: error });
+
 				if (error instanceof ProviderUnavailableError) {
-					cooldown.set(provider.id, now() + error.cooldownMs);
+					// Only extend: a late timeout must not shorten a concurrent call's longer cooldown.
+					cooldown.set(
+						provider.id,
+						Math.max(cooldown.get(provider.id) ?? 0, now() + error.cooldownMs),
+					);
 					failures.push(`${provider.id}: ${error.message}`);
 					continue;
 				}
@@ -88,9 +100,9 @@ export function createWebSearchRouter(args: {
 	}
 
 	return {
-		search: (input: SearchInput) =>
-			withProviderFallback('search', (provider) => provider.search(input)),
-		fetch: (input: FetchInput) =>
-			withProviderFallback('fetch', (provider) => provider.fetch(input)),
+		search: (input: SearchInput, { signal }: RequestOptions = {}) =>
+			withProviderFallback('search', signal, (provider) => provider.search(input, { signal })),
+		fetch: (input: FetchInput, { signal }: RequestOptions = {}) =>
+			withProviderFallback('fetch', signal, (provider) => provider.fetch(input, { signal })),
 	};
 }

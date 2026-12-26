@@ -34,10 +34,15 @@ export class ProviderUnavailableError extends Error {
 	}
 }
 
+/** Per-call options; `signal` cancels the request when the tool call is aborted. */
+export type RequestOptions = {
+	signal?: AbortSignal;
+};
+
 export type WebSearchProvider = {
 	id: ProviderId;
-	search: (input: SearchInput) => Promise<SearchResult>;
-	fetch: (input: FetchInput) => Promise<FetchResult>;
+	search: (input: SearchInput, options?: RequestOptions) => Promise<SearchResult>;
+	fetch: (input: FetchInput, options?: RequestOptions) => Promise<FetchResult>;
 };
 
 export const DEFAULT_MAX_RESULTS = 5;

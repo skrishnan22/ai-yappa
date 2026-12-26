@@ -1,9 +1,10 @@
 import type { JsonObject } from '../../json.ts';
-import { postProviderJson } from './client.ts';
+import { FETCH_TIMEOUT_MS, postProviderJson, SEARCH_TIMEOUT_MS } from './client.ts';
 import {
 	MAX_FETCH_CHARACTERS_PER_URL,
 	type FetchInput,
 	type FetchResult,
+	type RequestOptions,
 	type SearchInput,
 	type SearchResult,
 	type WebSearchProvider,
@@ -21,7 +22,7 @@ export function createExaProvider(args: {
 
 	return {
 		id: 'exa',
-		async search(input: SearchInput): Promise<SearchResult> {
+		async search(input: SearchInput, { signal }: RequestOptions = {}): Promise<SearchResult> {
 			const body: JsonObject = {
 				query: input.query,
 				numResults: input.maxResults,
@@ -35,6 +36,8 @@ export function createExaProvider(args: {
 				apiKey,
 				fetchImpl,
 				body,
+				timeoutMs: SEARCH_TIMEOUT_MS,
+				signal,
 			});
 
 			return {
@@ -42,7 +45,7 @@ export function createExaProvider(args: {
 				searchResults,
 			};
 		},
-		async fetch(input: FetchInput): Promise<FetchResult> {
+		async fetch(input: FetchInput, { signal }: RequestOptions = {}): Promise<FetchResult> {
 			const body: JsonObject = {
 				urls: input.urls,
 				text: { maxCharacters: MAX_FETCH_CHARACTERS_PER_URL },
@@ -54,6 +57,8 @@ export function createExaProvider(args: {
 				apiKey,
 				fetchImpl,
 				body,
+				timeoutMs: FETCH_TIMEOUT_MS,
+				signal,
 			});
 
 			return {
