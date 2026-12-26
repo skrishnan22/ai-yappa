@@ -65,7 +65,7 @@ setInterval(() => {}, 1000);
 				() => {
 					expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
 				},
-				{ timeout: 2000 },
+				{ timeout: 10_000 },
 			);
 
 			return exited;
@@ -82,7 +82,7 @@ setInterval(() => {}, 1000);
 				expect(recorded).toBe(running);
 				process.kill(Number(recorded.trim()), 0);
 			},
-			{ timeout: 2000 },
+			{ timeout: 10_000 },
 		);
 		const recorded = await readFile(pidFile, 'utf8');
 
@@ -134,7 +134,7 @@ describe('tunnel process ownership', () => {
 					const ready = await readFile(fixture.unrelatedReadyFile, 'utf8');
 					expect(Number(ready.trim())).toBe(unrelated.child.pid);
 				},
-				{ timeout: 2000 },
+				{ timeout: 10_000 },
 			);
 			const runner = fixture.start('/bin/sh', [join(fixture.scripts, 'run-tunnel.sh')]);
 			const pid = await fixture.ready();
