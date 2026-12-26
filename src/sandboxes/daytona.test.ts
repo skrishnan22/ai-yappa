@@ -2,13 +2,15 @@ import {
 	DaytonaFileNotFoundError,
 	DaytonaNotFoundError,
 	DaytonaProcessExecutionTimeoutError,
+	DaytonaRateLimitError,
+	DaytonaValidationError,
 	SandboxClass,
 	SandboxState,
 	SnapshotState,
 	type CreateSandboxFromSnapshotParams,
 	type CreateSnapshotParams,
 } from '@daytona/sdk';
-import { SandboxDiedError } from '@flue/runtime';
+import { FlueError, SandboxDiedError } from '@flue/runtime';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
 	assertContainer,
@@ -18,6 +20,7 @@ import {
 	CONTAINER_SNAPSHOT_NAME,
 	createContainerSandbox,
 	daytona,
+	SandboxCapacityError,
 } from './daytona.ts';
 import type { DaytonaClientLike, DaytonaSandboxLike } from './daytona.ts';
 
@@ -542,5 +545,89 @@ describe('container lease', () => {
 		await expect(createContainerSandbox(client, { conversationId: 'conv-1' })).rejects.toThrow(
 			/multiple Daytona sandboxes/,
 		);
+	});
+
+	test('surfaces Daytona quota rejections as a caller-safe FlueError', async () => {
+		const cause = new DaytonaValidationError(
+			"Total memory limit exceeded. Maximum allowed: 10GiB.\nTo increase concurrency limits, upgrade your organization's Tier by visiting https://app.daytona.io/dashboard/limits.",
+		);
+
+		const client = createFakeClient({
+			snapshot: {
+				async get() {
+					return { sandboxClass: 'container', state: 'active' };
+				},
+			},
+			async create() {
+				throw cause;
+			},
+		});
+
+		let caught: unknown;
+
+		try {
+			await createContainerSandbox(client, { conversationId: 'conv-1' });
+		} catch (error) {
+			caught = error;
+		}
+
+		expect(caught).toBeInstanceOf(SandboxCapacityError);
+		expect(caught).toBeInstanceOf(FlueError);
+
+		if (!(caught instanceof SandboxCapacityError)) {
+			throw new Error('Expected SandboxCapacityError');
+		}
+
+		expect(caught.message).toBe(
+			'Daytona sandbox capacity reached (Total memory limit exceeded. Maximum allowed: 10GiB.) — wait for idle sandboxes to stop or raise the Daytona tier limit.',
+		);
+		expect(caught.cause).toBe(cause);
+	});
+
+	test('surfaces Daytona rate limits when starting a stopped sandbox', async () => {
+		const existing = createFakeSandbox({ id: 'container-stopped', state: 'stopped' });
+		existing.start = async () => {
+			throw new DaytonaRateLimitError('Too many requests');
+		};
+
+		const client = createFakeClient({
+			async get() {
+				return existing;
+			},
+		});
+
+		let caught: unknown;
+
+		try {
+			await createContainerSandbox(client, { conversationId: 'conv-1' });
+		} catch (error) {
+			caught = error;
+		}
+
+		expect(caught).toBeInstanceOf(SandboxCapacityError);
+		expect(caught).toBeInstanceOf(FlueError);
+
+		if (!(caught instanceof SandboxCapacityError)) {
+			throw new Error('Expected SandboxCapacityError');
+		}
+
+		expect(caught.message).toContain('Daytona rate limit reached');
+	});
+
+	test('does not wrap unrelated Daytona validation errors as capacity errors', async () => {
+		const cause = new DaytonaValidationError('Invalid snapshot name');
+
+		const client = createFakeClient({
+			snapshot: {
+				async get() {
+					return { sandboxClass: 'container', state: 'active' };
+				},
+			},
+			async create() {
+				throw cause;
+			},
+		});
+
+		await expect(createContainerSandbox(client, { conversationId: 'conv-1' })).rejects.toBe(cause);
 	});
 });
