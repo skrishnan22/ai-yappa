@@ -20,4 +20,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Renderer smoke tests use the Chrome installed on the hosted runner.
       - run: google-chrome --version
+      # The workspace grep tests run real ripgrep over a temp repo, and skip
+      # without it. The sandbox image installs the same Debian package.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep && rg --version
       - run: pnpm test
