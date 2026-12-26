@@ -1,6 +1,7 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go';
 import { setProvider } from '@flue/runtime';
+import { withStreamIdleTimeout } from './model-stream-idle-timeout.ts';
 
 // OpenCode Go stopped serving deepseek-v4-flash; pi-ai ships v4.1.
 export const OPENCODE_GO_DEFAULT_ID = 'deepseek-v4.1-flash';
@@ -29,7 +30,9 @@ const inner = opencodeGoProvider();
 
 // Flue resolves useModel() after the first render, but docs require setProvider
 // at module load so flue run / harness init never see the bundled snapshot.
-setProvider({
+export const openCodeGoRouteProvider = withStreamIdleTimeout({
 	...inner,
 	getModels: () => openCodeGoModels,
 });
+
+setProvider(openCodeGoRouteProvider);
