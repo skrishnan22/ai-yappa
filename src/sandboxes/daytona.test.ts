@@ -360,6 +360,108 @@ describe('daytona factory', () => {
 			'read:/workspace/c.txt',
 		]);
 	});
+
+	test('waits for a stopping sandbox to finish stopping and then restarts it', async () => {
+		vi.useFakeTimers();
+
+		const events: string[] = [];
+		let serverState: SandboxState = 'started';
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push(`refresh:${serverState}`);
+			sandbox.state = serverState;
+		};
+
+		sandbox.waitUntilStopped = async () => {
+			events.push('waitUntilStopped');
+			serverState = 'stopped';
+			sandbox.state = 'stopped';
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverState = 'started';
+			sandbox.state = 'started';
+		};
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+		await flueSandbox.readFile('a.txt');
+
+		serverState = 'stopping';
+		await vi.advanceTimersByTimeAsync(3 * 60_000);
+
+		const result = await flueSandbox.readFile('b.txt');
+		expect(result).toBe('contents:/workspace/b.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh:stopping',
+			'waitUntilStopped',
+			'refresh:stopped',
+			'start',
+			'read:/workspace/b.txt',
+		]);
+	});
+
+	test('keeps probing if a call fails right after an idle check saw started', async () => {
+		vi.useFakeTimers();
+
+		let serverState: SandboxState = 'started';
+		const events: string[] = [];
+		const sandbox = createFakeSandbox({ id: 'c1', state: 'started' });
+
+		sandbox.refreshData = async () => {
+			events.push(`refresh:${serverState}`);
+			sandbox.state = serverState;
+		};
+
+		sandbox.start = async () => {
+			events.push('start');
+			serverState = 'started';
+			sandbox.state = 'started';
+		};
+
+		let failOnce = true;
+
+		sandbox.fs.downloadFile = async (path) => {
+			events.push(`read:${path}`);
+
+			if (failOnce && path === '/workspace/b.txt') {
+				failOnce = false;
+				// Simulate Daytona auto-stopping right after refreshData saw started.
+				serverState = 'stopped';
+				throw new Error('sandbox is not started');
+			}
+
+			return Buffer.from(`contents:${path}`, 'utf8');
+		};
+
+		const flueSandbox = await daytona(sandbox, { cwd: '/workspace' }).createSandbox({ id: 'c1' });
+		await flueSandbox.readFile('a.txt');
+
+		// Idle check sees started, then the call fails as the container stops.
+		await vi.advanceTimersByTimeAsync(2 * 60_000 + 59_000);
+		await expect(flueSandbox.readFile('b.txt')).rejects.toThrow('sandbox is not started');
+
+		// A retry 5s later must re-probe and restart instead of assuming the sandbox is active.
+		await vi.advanceTimersByTimeAsync(5_000);
+		const recovered = await flueSandbox.readFile('b.txt');
+		expect(recovered).toBe('contents:/workspace/b.txt');
+		expect(events).toEqual([
+			'read:/workspace/a.txt',
+			'refresh:started',
+			'read:/workspace/b.txt',
+			'refresh:stopped',
+			'start',
+			'read:/workspace/b.txt',
+		]);
+	});
 });
 
 describe('container lease', () => {

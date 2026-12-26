@@ -67,6 +67,8 @@ export type DaytonaSandboxLike = {
 	refreshData(): Promise<void>;
 	stop(timeout?: number, force?: boolean): Promise<void>;
 	start(timeout?: number): Promise<void>;
+	waitUntilStarted?(timeout?: number): Promise<void>;
+	waitUntilStopped?(timeout?: number): Promise<void>;
 	delete?(timeout?: number, wait?: boolean): Promise<void>;
 	setAutostopInterval?(interval: number): Promise<void>;
 	fs: {
@@ -218,16 +220,23 @@ class DaytonaSandboxDriver implements SandboxDriver {
 	private async ensureRunning(): Promise<void> {
 		const idle = Date.now() - this.lastActivityAt >= IDLE_RECHECK_MS;
 
-		const stopped =
-			this.sandbox.state === SandboxState.STOPPED || this.sandbox.state === SandboxState.ARCHIVED;
+		const needsStart =
+			this.sandbox.state === SandboxState.STOPPED ||
+			this.sandbox.state === SandboxState.STOPPING ||
+			this.sandbox.state === SandboxState.ARCHIVED ||
+			this.sandbox.state === SandboxState.STARTING;
 
-		if (!idle && !stopped) return;
+		if (!idle && !needsStart) return;
 
 		if (!this.restarting) {
 			this.restarting = (async () => {
 				try {
-					await startConversationSandbox(this.sandbox);
-					this.lastActivityAt = Date.now();
+					const { started } = await startConversationSandbox(this.sandbox);
+
+					// Only bump lastActivityAt when the container actually transitioned
+					// to started; a control-plane refreshData() on an already-started
+					// container does not reset Daytona's idle timer.
+					if (started) this.lastActivityAt = Date.now();
 				} finally {
 					this.restarting = undefined;
 				}
@@ -353,8 +362,10 @@ class DaytonaSandboxDriver implements SandboxDriver {
 			options?.timeoutMs === undefined ? undefined : Math.ceil(options.timeoutMs / 1000);
 
 		try {
-			const response = await this.guarded(operation, () =>
-				this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
+			const response = await this.guarded(
+				operation,
+				() =>
+					this.sandbox.process.executeCommand(command, options?.cwd, options?.env, timeoutSeconds),
 				options?.signal,
 			);
 
@@ -481,7 +492,6 @@ async function findConversationSandbox(
 	return matches[0];
 }
 
-<<<<<<< HEAD
 const CAPACITY_LIMIT_PATTERN = /limit exceeded|quota exceeded|concurrency limit/i;
 
 /**
@@ -528,14 +538,27 @@ async function applyContainerIdlePolicy(sandbox: DaytonaSandboxLike): Promise<vo
 	await sandbox.setAutostopInterval?.(CONTAINER_AUTO_STOP_MINUTES);
 }
 
-async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<DaytonaSandboxLike> {
+async function startConversationSandbox(
+	sandbox: DaytonaSandboxLike,
+): Promise<{ sandbox: DaytonaSandboxLike; started: boolean }> {
 	await sandbox.refreshData();
 	assertContainer(sandbox);
+
+	let started = false;
+
+	if (sandbox.state === SandboxState.STARTING && sandbox.waitUntilStarted) {
+		await sandbox.waitUntilStarted(180);
+		await sandbox.refreshData();
+		started = true;
+	} else if (sandbox.state === SandboxState.STOPPING && sandbox.waitUntilStopped) {
+		await sandbox.waitUntilStopped(60);
+		await sandbox.refreshData();
+	}
 
 	if (sandbox.state === SandboxState.STARTED) {
 		await applyContainerIdlePolicy(sandbox);
 
-		return sandbox;
+		return { sandbox, started };
 	}
 
 	if (sandbox.state === SandboxState.STOPPED || sandbox.state === SandboxState.ARCHIVED) {
@@ -547,7 +570,7 @@ async function startConversationSandbox(sandbox: DaytonaSandboxLike): Promise<Da
 
 		await applyContainerIdlePolicy(sandbox);
 
-		return sandbox;
+		return { sandbox, started: true };
 	}
 
 	throw new Error(
@@ -562,7 +585,7 @@ export async function createContainerSandbox(
 	const name = await sandboxNameForConversation(args.conversationId);
 	const existing = await findConversationSandbox(client, { ...args, name });
 
-	if (existing) return startConversationSandbox(existing);
+	if (existing) return (await startConversationSandbox(existing)).sandbox;
 
 	await ensureContainerSnapshot(client);
 
