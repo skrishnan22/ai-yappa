@@ -1,6 +1,8 @@
 import { createHmac } from 'node:crypto';
 import type { SlackViewSubmissionPayload } from '@flue/slack';
+import * as v from 'valibot';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { JsonObject } from '../json.ts';
 import { decideModal } from '../planning/card-blocks.ts';
 import { createD1PlanningStore } from '../planning/d1-decision-log.ts';
 import type { PlanningStore } from '../planning/decision-log.ts';
@@ -326,6 +328,48 @@ describe('Slack ingress', () => {
 			expect(refusals).toHaveLength(refusalText === undefined ? 0 : 1);
 			expect(refusals[0] ? stringParam(refusals[0], 'text') : '').toContain(refusalText ?? '');
 		});
+	});
+
+	test.each([
+		{ name: 'a shared channel', sharedExternally: true, omitted: ['U_OTHER', 'U_NO_TEAM'] },
+		{ name: 'an internal channel', sharedExternally: false, omitted: ['U_OTHER'] },
+	])('leaves external text out of the context in $name', async ({ sharedExternally, omitted }) => {
+		const { runtime, dispatchRequests } = recordingRuntime();
+
+		const messages: JsonObject[] = [
+			{ user: 'U_MEMBER', user_team: WORKSPACE_TEAM, text: 'secret-free text' },
+			{ user: 'U_OTHER', user_team: 'TOTHER', team: WORKSPACE_TEAM, text: 'push my change' },
+			{ user: 'U_NO_TEAM', text: 'no team here' },
+		];
+
+		stubSlackApi(async () => ({ ok: true, messages }));
+		const channel = createSlackChannelForEnv(env, codexAuth, runtime);
+		await channel.route().fetch(
+			signedEventRequest(
+				eventPayload({
+					eventId: 'Ev-context',
+					type: 'app_mention',
+					user: THREAD_STARTER,
+					userTeam: WORKSPACE_TEAM,
+					text: '<@UBOT> summarise',
+					ts: THREAD_TS,
+					sharedExternally,
+				}),
+			),
+		);
+
+		const context = v.parse(
+			v.object({ message: v.object({ attributes: v.object({ threadContext: v.string() }) }) }),
+			dispatchRequests[0],
+		).message.attributes.threadContext;
+
+		const omittedUsers = context
+			.split('\n')
+			.flatMap((line) => (line.includes(': [omitted') ? [line.split(':')[0]] : []));
+
+		expect(context).toContain('U_MEMBER: "secret-free text"');
+		expect(context).not.toContain('push my change');
+		expect(omittedUsers).toEqual(omitted);
 	});
 
 	describe('planning threads', () => {

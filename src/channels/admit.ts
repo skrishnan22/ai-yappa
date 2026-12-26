@@ -35,6 +35,29 @@ export function isExternalSender(args: {
 	return args.senderTeam !== args.workspaceTeam;
 }
 
+/**
+ * `isExternalSender` for a Slack message or event. In a channel shared with
+ * another organization only `user_team` counts, so a missing field fails
+ * closed; elsewhere plain messages may carry only `team`. When it is not known
+ * whether the channel is shared (`undefined`), `team` counts but a message with
+ * neither field is external.
+ */
+export function isExternalMessage({
+	message,
+	workspaceTeam,
+	sharedExternally,
+}: {
+	message: { team?: string; user_team?: string };
+	workspaceTeam: string;
+	sharedExternally: boolean | undefined;
+}): boolean {
+	return isExternalSender({
+		senderTeam: sharedExternally ? message.user_team : (message.user_team ?? message.team),
+		workspaceTeam,
+		sharedExternally: sharedExternally ?? true,
+	});
+}
+
 export function decideAdmit(args: {
 	signalType: SlackSignal;
 	external: boolean;

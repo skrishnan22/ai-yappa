@@ -18,6 +18,7 @@ Slack Connect channels include people from other organizations. They must not dr
 4. **Slash commands.** Slack does not share slash commands with other organizations in Slack Connect channels ("limited only to the team that has installed the app"), so anyone who can run `/aiyappa` is a workspace member. `status` and `models` are open to them.
 5. **Codex admins stay.** `/aiyappa openai connect` and `disconnect` bind the whole deployment to one ChatGPT account and still require `codexAdminIds`.
 6. Bots remain ignored.
+7. **External text stays out of the thread context** (added 2026-12-25). Refusing an external sender's own message is not enough if the next member's mention carries it to the model. Their messages appear as omitted; a member can quote one to include it. The rule for identifying the sender is the one in point 2. A planning-card click does not say whether the channel is shared, so there a message's `team` counts and one with no team is omitted.
 
 ## Consequences
 
