@@ -369,6 +369,54 @@ describe('reply images', () => {
 		});
 	});
 
+	test.each([
+		['a distinct title', 'Chart'],
+		// Two screenshots of one URL share a title, so only the position tells them apart.
+		['the same title as a posted one', artifact.title],
+	])('names the failed image by position when it has %s', async (_case, title) => {
+		let uploads = 0;
+		stubSlackApi(async (call): Promise<Record<string, JsonValue>> => {
+			if (call.method !== 'files.getUploadURLExternal') {
+				return { ok: true, channel: 'C1', ts: '9.9' };
+			}
+
+			uploads++;
+
+			return uploads === 2
+				? { ok: false, error: 'invalid_arguments' }
+				: { ok: true, upload_url: 'https://files.slack.com/upload/v1/abc', file_id: 'F1' };
+		});
+		const chart = { ...artifact, artifactId: 'art_00000000000000000002', title };
+
+		const findEither = async (artifactId: string) =>
+			artifactId === chart.artifactId ? chart : findArtifact(artifactId);
+
+		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findEither);
+
+		const data = v.parse(tool.input, {
+			text: 'Flows',
+			images: [
+				{ artifactId: artifact.artifactId, altText: 'A flow.' },
+				{ artifactId: chart.artifactId, altText: 'A chart.' },
+			],
+		});
+
+		const result = await tool.run({ data, toolCallId: 'partial', log });
+
+		expect(result).toMatchObject({
+			output: {
+				posted: true,
+				images: {
+					posted: true,
+					fileIds: ['F1'],
+					error: expect.stringContaining(
+						`1 of 2 images. Not posted: image 2 ("${title}") (An API error occurred: invalid_arguments). Do not post the message again.`,
+					),
+				},
+			},
+		});
+	});
+
 	test('limits a reply to five images', () => {
 		const tool = replyInThread({ channelId: 'C1', threadTs: '1.2' }, 'xoxb-test', findArtifact);
 		const image = { artifactId: artifact.artifactId, altText: 'A flow.' };

@@ -215,7 +215,8 @@ type ImagePosting = { posted: boolean; fileIds: string[]; error: string | null }
 /**
  * The message already stands, so an upload failure (uploads disabled, the bot
  * not in the channel, an external guest) is reported, not thrown: throwing
- * would make the model post the message again.
+ * would make the model post the message again. When only some images fail, the
+ * rest are still posted and `error` names the missing ones by position and title.
  */
 async function postImages({
 	client,
@@ -234,7 +235,19 @@ async function postImages({
 			images,
 		});
 
-		return { posted: true, fileIds: uploaded.fileIds, error: null };
+		const { fileIds, failed } = uploaded;
+
+		if (failed.length === 0) return { posted: true, fileIds, error: null };
+
+		const missing = failed
+			.map(({ position, title, reason }) => `image ${position} ("${title}") (${reason})`)
+			.join(', ');
+
+		return {
+			posted: true,
+			fileIds,
+			error: `The message was posted with ${fileIds.length} of ${images.length} images. Not posted: ${missing}. Do not post the message again.`,
+		};
 	} catch (error) {
 		return {
 			posted: false,
