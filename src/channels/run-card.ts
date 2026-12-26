@@ -339,7 +339,6 @@ async function writeCard(
 
 	if (!state) return;
 	handle.dirty = false;
-	handle.nextWriteAt = Date.now() + CARD_WRITE_INTERVAL_MS;
 	let written = state;
 
 	try {
@@ -377,6 +376,9 @@ async function writeCard(
 		handle.dirty = true;
 		throw error;
 	} finally {
+		// The interval starts when Slack answers: events queued behind a slow
+		// write then collapse into the next write instead of each starting one.
+		handle.nextWriteAt = Date.now() + CARD_WRITE_INTERVAL_MS;
 		handle.persist(written);
 	}
 }

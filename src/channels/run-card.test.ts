@@ -875,6 +875,45 @@ describe('card write coalescing', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	test('events queued behind a slow write collapse instead of each writing', async () => {
+		vi.useFakeTimers();
+
+		const writes = stubWrites(async (write) => {
+			if (write.method === 'chat.update')
+				await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+			return undefined;
+		});
+
+		bind();
+		await publishCardEvent(routed({ type: 'submission_running', submissionId: 'sub-1' }));
+		await vi.advanceTimersByTimeAsync(2_000);
+		const names = ['bash', 'read', 'grep', 'edit'];
+
+		for (let index = 0; index < 20; index++) {
+			void toolStart(names[index % names.length] ?? 'bash');
+			await vi.advanceTimersByTimeAsync(300);
+		}
+
+		const settledFrom = Date.now();
+		const outcome = { settledAt: 0 };
+
+		void settle().then(() => {
+			outcome.settledAt = Date.now();
+
+			return undefined;
+		});
+
+		for (let tick = 0; tick < 600 && !outcome.settledAt; tick++) {
+			await vi.advanceTimersByTimeAsync(100);
+		}
+
+		// Behind at most the write in flight, then the settled write itself.
+		expect(outcome.settledAt - settledFrom).toBeLessThanOrEqual(6_000);
+		expect(updates(writes).length).toBeLessThanOrEqual(4);
+		expect(updates(writes).at(-1)?.text).toMatch(/^Completed/);
+	});
+
 	test('an intermediate write in flight never lands after the settled card', async () => {
 		vi.useFakeTimers();
 		let release = () => {};
